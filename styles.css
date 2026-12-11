@@ -172,3 +172,23 @@ label.lbl { display: block; font-weight: 700; font-size: .9rem; margin: 14px 0 6
 @media (min-width: 700px) {
   .app { padding-top: 12px; }
 }
+
+/* ── v2 ─────────────────────────────── */
+.badge.loose { background: var(--sage-soft); color: var(--sage-dark); }
+hr.soft { border: 0; border-top: 1px dashed rgba(93, 90, 138, .25); margin: 14px 0; }
+.foryou-moment p { line-height: 1.45; }
+.link.small { font-size: .88rem; }
+.calm.evening { background: linear-gradient(170deg, #2f3a52, #4a4f7a 60%, #6b6a9a); color: #f3f1fb; }
+.calm.evening .phase { color: #fff; }
+.calm.evening p { color: #dcdaf0; max-width: 420px; margin: 0 auto; }
+.calm.evening .muted { color: #c9c6e6; }
+.calm.evening .btn.ghost { color: #fff; border-color: rgba(255,255,255,.35); }
+.calm.evening .btn.ghost:hover { background: rgba(255,255,255,.08); }
+.calm.evening .input { background: rgba(255,255,255,.95); color: var(--text); }
+.ev-step { display: flex; flex-direction: column; gap: 16px; align-items: center; width: 100%; max-width: 460px; }
+.ev-step .input { width: 100%; }
+.dots { display: flex; gap: 8px; }
+.dots span { width: 8px; height: 8px; border-radius: 50%; background: rgba(255,255,255,.3); }
+.dots span.on { background: #fff; }
+.app a { color: var(--sage-dark); }
+.calm.evening .link { color: #c9c6e6 !important; }

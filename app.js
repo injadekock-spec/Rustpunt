@@ -14,10 +14,16 @@
 
   const S = {
     session: null, user: null, me: null, household: null, members: [],
-    tasks: [], inbox: [], shopping: [], rest: [],
+    tasks: [], inbox: [], shopping: [], rest: [], worries: [], notes: [],
     agenda: [], agendaState: "loading",
     view: "vandaag", takenTab: "taken", takenFilter: "alles", showDone: false,
-    photoUrls: {}, pendingRender: false, channel: null,
+    photoUrls: {}, pendingRender: false, channel: null, suggestSkip: 0,
+  };
+
+  // ── Kleine opslag per toestel (mag mislukken) ──────────────────
+  const store = {
+    get(k) { try { return localStorage.getItem("rp-" + k); } catch (_) { return null; } },
+    set(k, v) { try { localStorage.setItem("rp-" + k, v); } catch (_) { /* */ } },
   };
 
   // ── Hulpjes ────────────────────────────────────────────────────
@@ -30,7 +36,9 @@
   const tzDayKey = (date) => new Intl.DateTimeFormat("en-CA", { timeZone: TZ, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
   const fmtTime = (date) => new Intl.DateTimeFormat("nl-BE", { timeZone: TZ, hour: "2-digit", minute: "2-digit" }).format(date);
   const DAYS = ["zo", "ma", "di", "wo", "do", "vr", "za"];
+  const DAYS_LONG = ["zondag", "maandag", "dinsdag", "woensdag", "donderdag", "vrijdag", "zaterdag"];
   const MONTHS = ["jan", "feb", "mrt", "apr", "mei", "jun", "jul", "aug", "sep", "okt", "nov", "dec"];
+  const MONTHS_LONG = ["januari", "februari", "maart", "april", "mei", "juni", "juli", "augustus", "september", "oktober", "november", "december"];
 
   function fmtDay(s) {
     const t = todayStr();
@@ -41,11 +49,13 @@
     return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`;
   }
   function weekStart(s = todayStr()) { const d = parseYmd(s); const wd = (d.getDay() + 6) % 7; d.setDate(d.getDate() - wd); return ymd(d); }
+  const weekEnd = (s = todayStr()) => addDays(weekStart(s), 6);
+  function monthEnd(s = todayStr()) { const d = parseYmd(s); return ymd(new Date(d.getFullYear(), d.getMonth() + 1, 0)); }
   function nextSaturday() { const t = todayStr(); const wd = parseYmd(t).getDay(); return addDays(t, wd === 6 ? 7 : (6 - wd)); }
-  function nextMonday() { return addDays(weekStart(), 7); }
   const memberById = (id) => S.members.find((m) => m.user_id === id);
   const others = () => S.members.filter((m) => m.user_id !== S.user?.id);
   const firstName = (m) => (m?.display_name || "").split(" ")[0];
+  const nowMinutes = () => { const d = new Date(); return d.getHours() * 60 + d.getMinutes(); };
 
   const ICON = {
     sun: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/></svg>',
@@ -57,11 +67,13 @@
     mic: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
     camera: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linejoin="round"><path d="M4 8h3l1.5-2h7L17 8h3a1 1 0 0 1 1 1v9a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V9a1 1 0 0 1 1-1z"/><circle cx="12" cy="13" r="3.5"/></svg>',
     cal: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><rect x="3.5" y="5" width="17" height="15" rx="2"/><path d="M3.5 10h17M8 3v4M16 3v4"/></svg>',
+    moon: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/></svg>',
     logo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18c2.5-1.6 5.2-2.4 8-2.4s5.5.8 8 2.4"/><path d="M7 14.5c1.5-.9 3.2-1.3 5-1.3s3.5.4 5 1.3"/><circle cx="12" cy="7.5" r="2.8"/></svg>',
   };
 
   // ── Opstart ────────────────────────────────────────────────────
   async function init() {
+    if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { /* geen meldingen mogelijk */ });
     sb.auth.onAuthStateChange((event, session) => {
       if (event === "PASSWORD_RECOVERY") { S.session = session; S.user = session?.user; openNewPassword(); return; }
       if (event === "SIGNED_OUT") { S.session = null; S.user = null; S.me = null; teardownRealtime(); renderAuth(); }
@@ -91,39 +103,42 @@
     } finally { booting = false; }
   }
 
+  const Q = {
+    tasks: () => { const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString(); return sb.from("tasks").select("*").or(`done_at.is.null,done_at.gt.${weekAgo}`).order("created_at"); },
+    inbox_items: () => sb.from("inbox_items").select("*").order("created_at", { ascending: false }),
+    shopping_items: () => sb.from("shopping_items").select("*").order("created_at"),
+    rest_moments: () => sb.from("rest_moments").select("*").gt("created_at", new Date(Date.now() - 45 * 86400000).toISOString()).order("planned_at"),
+    worries: () => sb.from("worries").select("*").is("resolved_at", null).order("created_at"),
+    day_notes: () => sb.from("day_notes").select("*").gte("day", addDays(todayStr(), -14)).order("day", { ascending: false }),
+  };
+  const KEY = { tasks: "tasks", inbox_items: "inbox", shopping_items: "shopping", rest_moments: "rest", worries: "worries", day_notes: "notes" };
+
   async function loadAll() {
-    const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString();
-    const monthAgo = new Date(Date.now() - 45 * 86400000).toISOString();
-    const [m, h, t, i, s, r] = await Promise.all([
+    const names = Object.keys(Q);
+    const [m, h, ...rest] = await Promise.all([
       sb.from("members").select("*").order("created_at"),
       sb.from("households").select("*").maybeSingle(),
-      sb.from("tasks").select("*").or(`done_at.is.null,done_at.gt.${weekAgo}`).order("created_at"),
-      sb.from("inbox_items").select("*").order("created_at", { ascending: false }),
-      sb.from("shopping_items").select("*").order("created_at"),
-      sb.from("rest_moments").select("*").gt("created_at", monthAgo).order("planned_at"),
+      ...names.map((n) => Q[n]()),
     ]);
-    for (const res of [m, h, t, i, s, r]) if (res.error) throw res.error;
-    S.members = m.data; S.household = h.data; S.tasks = t.data; S.inbox = i.data; S.shopping = s.data; S.rest = r.data;
+    for (const res of [m, h, ...rest]) if (res.error) throw res.error;
+    S.members = m.data; S.household = h.data;
+    names.forEach((n, i) => { S[KEY[n]] = rest[i].data; });
     S.me = S.members.find((x) => x.user_id === S.user.id) || S.me;
   }
+  async function reloadNow(table) { const { data } = await Q[table](); if (data) S[KEY[table]] = data; }
+  async function reloadMembers() { const { data } = await sb.from("members").select("*").order("created_at"); if (data) { S.members = data; S.me = data.find((x) => x.user_id === S.user.id) || S.me; } }
 
-  const reloaders = {
-    tasks: async () => { const weekAgo = new Date(Date.now() - 7 * 86400000).toISOString(); const { data } = await sb.from("tasks").select("*").or(`done_at.is.null,done_at.gt.${weekAgo}`).order("created_at"); if (data) S.tasks = data; },
-    inbox_items: async () => { const { data } = await sb.from("inbox_items").select("*").order("created_at", { ascending: false }); if (data) S.inbox = data; },
-    shopping_items: async () => { const { data } = await sb.from("shopping_items").select("*").order("created_at"); if (data) S.shopping = data; },
-    rest_moments: async () => { const monthAgo = new Date(Date.now() - 45 * 86400000).toISOString(); const { data } = await sb.from("rest_moments").select("*").gt("created_at", monthAgo).order("planned_at"); if (data) S.rest = data; },
-  };
   const timers = {};
   function reload(table) {
     clearTimeout(timers[table]);
-    timers[table] = setTimeout(async () => { await reloaders[table](); safeRender(); }, 250);
+    timers[table] = setTimeout(async () => { await reloadNow(table); safeRender(); }, 250);
   }
 
   function setupRealtime() {
     teardownRealtime();
     const hid = S.household?.id; if (!hid) return;
     S.channel = sb.channel("gezin-" + hid);
-    for (const table of Object.keys(reloaders)) {
+    for (const table of ["tasks", "inbox_items", "shopping_items", "rest_moments"]) {
       S.channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `household_id=eq.${hid}` }, () => reload(table));
     }
     S.channel.subscribe();
@@ -138,15 +153,17 @@
 
   async function loadAgenda() {
     S.agendaState = S.household?.agenda_enabled ? "loading" : "off";
-    if (S.agendaState === "off") return safeRender();
-    try {
-      const { data, error } = await sb.functions.invoke("agenda", { body: { days: 21 } });
-      if (error) {
-        const status = error.context?.status;
-        S.agendaState = status === 403 ? "off" : status === 503 ? "notset" : "error";
-      } else { S.agenda = data.events || []; S.agendaState = "ok"; }
-    } catch (_) { S.agendaState = "error"; }
+    if (S.agendaState !== "off") {
+      try {
+        const { data, error } = await sb.functions.invoke("agenda", { body: { days: 21 } });
+        if (error) {
+          const status = error.context?.status;
+          S.agendaState = status === 403 ? "off" : status === 503 ? "notset" : "error";
+        } else { S.agenda = data.events || []; S.agendaState = "ok"; }
+      } catch (_) { S.agendaState = "error"; }
+    }
     safeRender();
+    maybeDailySheet();
   }
 
   function eventsOn(dayKey) {
@@ -155,16 +172,31 @@
       return tzDayKey(new Date(e.start)) === dayKey;
     }).sort((a, b) => (a.allDay === b.allDay ? (a.start < b.start ? -1 : 1) : a.allDay ? -1 : 1));
   }
+  // Is er een afspraak (niet hele dag) die overlapt met dit uur-venster op die dag?
+  function busyBetween(dayKey, fromMin, toMin) {
+    return eventsOn(dayKey).some((e) => {
+      if (e.allDay) return false;
+      const s = new Date(e.start), en = new Date(e.end);
+      const sm = tzDayKey(s) === dayKey ? s.getHours() * 60 + s.getMinutes() : 0;
+      const em = tzDayKey(en) === dayKey ? en.getHours() * 60 + en.getMinutes() : 24 * 60;
+      return sm < toMin && em > fromMin;
+    });
+  }
 
   // ── Routering & render ─────────────────────────────────────────
   function route() {
     const v = (location.hash || "#vandaag").slice(1);
+    if (v === "avond") {
+      history.replaceState(null, "", location.pathname + "#vandaag");
+      S.view = "vandaag"; render(); openEvening(); return;
+    }
     S.view = ["vandaag", "bakje", "taken", "rust"].includes(v) ? v : "vandaag";
     render();
   }
   window.addEventListener("hashchange", () => { if (S.me) route(); });
 
   function safeRender() {
+    if (!S.me) return;
     const a = document.activeElement;
     if (a && root.contains(a) && /INPUT|TEXTAREA|SELECT/.test(a.tagName) && a.value) { S.pendingRender = true; return; }
     render();
@@ -196,49 +228,78 @@
       ${gear ? `<button class="icon-btn" data-act="settings" aria-label="Instellingen">${ICON.gear}</button>` : ""}</header>`;
   }
 
+  // ── Taken: logica ──────────────────────────────────────────────
+  const openTasks = () => S.tasks.filter((t) => !t.done_at);
+  const isMine = (t) => !t.assignee || t.assignee === S.user.id || t.together;
+  const isLate = (t) => !t.done_at && t.due_date && t.due_date < todayStr();
+  // Wat moet vandaag echt: dagtaken t.e.m. vandaag, en ruime taken waarvan de periode voorbij is
+  const dueToday = (t) => !t.done_at && t.due_date && (t.due_scope === "dag" ? t.due_date <= todayStr() : t.due_date < todayStr());
+  const looseThisWeek = (t) => !t.done_at && t.due_scope !== "dag" && t.due_date && t.due_date >= todayStr() && t.due_date <= weekEnd();
+
+  function whenLabel(t) {
+    if (!t.due_date) return "";
+    if (t.due_scope === "week") {
+      const ws = weekStart(t.due_date);
+      if (ws === weekStart()) return "deze week";
+      if (ws === addDays(weekStart(), 7)) return "volgende week";
+      const d = parseYmd(ws); return `week van ${d.getDate()} ${MONTHS[d.getMonth()]}`;
+    }
+    if (t.due_scope === "maand") {
+      const d = parseYmd(t.due_date);
+      return parseYmd(todayStr()).getMonth() === d.getMonth() ? "deze maand" : `in ${MONTHS_LONG[d.getMonth()]}`;
+    }
+    return fmtDay(t.due_date);
+  }
+
+  const MINIS = [
+    { key: "adem", ico: "🌬️", t: "Ademen", d: "2 minuten, rustig in en uit", min: 2, breathe: true },
+    { key: "lezen", ico: "📖", t: "Even lezen", d: "10 minuten, één hoofdstuk", min: 10, msg: "Pak je boek. Niets anders hoeft nu." },
+    { key: "rek", ico: "🧘", t: "Rek & strek", d: "5 minuten zachte yoga", min: 5, msg: "Strek je armen, rol je schouders, adem mee." },
+    { key: "buiten", ico: "🌳", t: "Even naar buiten", d: "5 minuten in de tuin", min: 5, msg: "Frisse lucht. Kijk omhoog, voel de grond." },
+    { key: "thee", ico: "🍵", t: "Thee in stilte", d: "5 minuten zonder scherm", min: 5, msg: "Warm kopje, telefoon weg. Gewoon zijn." },
+    { key: "puzzel", ico: "🧩", t: "Puzzelstukjes", d: "10 minuten puzzelen", min: 10, msg: "Een paar stukjes leggen. Het hoeft niet af." },
+  ];
+  function miniOfDay(s = todayStr()) {
+    const d = parseYmd(s); const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
+    return MINIS[doy % MINIS.length];
+  }
+  const miniDoneToday = () => S.rest.some((r) => r.user_id === S.user.id && r.kind === "mini" && r.done_at && tzDayKey(new Date(r.done_at)) === todayStr());
+
   // ── Vandaag ────────────────────────────────────────────────────
-  function openTasks() { return S.tasks.filter((t) => !t.done_at); }
-  function myWeekMoment() {
-    const ws = weekStart(), we = addDays(ws, 7);
-    return S.rest.filter((r) => r.user_id === S.user.id && r.kind === "week" && r.planned_at)
-      .filter((r) => { const k = tzDayKey(new Date(r.planned_at)); return k >= ws && k < we; })
-      .sort((a, b) => (a.done_at ? 1 : 0) - (b.done_at ? 1 : 0))[0];
+  function upcomingMoment() {
+    const now = new Date();
+    return S.rest.filter((r) => r.user_id === S.user.id && r.kind === "week" && r.planned_at && !r.done_at && new Date(r.planned_at).getTime() + r.duration_min * 60000 > now.getTime() - 12 * 3600000)
+      .sort((a, b) => (a.planned_at < b.planned_at ? -1 : 1))[0];
   }
 
   function viewVandaag() {
     const h = new Date().getHours();
     const greet = h < 12 ? "Goeiemorgen" : h < 18 ? "Goeiemiddag" : "Goeieavond";
-    const d = new Date();
-    const dateLine = new Intl.DateTimeFormat("nl-BE", { weekday: "long", day: "numeric", month: "long" }).format(d);
+    const dateLine = new Intl.DateTimeFormat("nl-BE", { weekday: "long", day: "numeric", month: "long" }).format(new Date());
     const t = todayStr();
-    const mine = (x) => !x.assignee || x.assignee === S.user.id;
-    const late = openTasks().filter((x) => x.due_date && x.due_date < t && mine(x));
-    const todayTasks = openTasks().filter((x) => x.due_date && x.due_date <= t)
-      .sort((a, b) => (a.due_date < b.due_date ? -1 : 1));
-    const wm = myWeekMoment();
+    const todayTasks = openTasks().filter(dueToday).sort((a, b) => (a.due_date < b.due_date ? -1 : 1));
+    const loose = openTasks().filter(looseThisWeek);
+    const lateMine = openTasks().filter((x) => isLate(x) && isMine(x));
 
     let nudges = "";
     if (S.inbox.length) nudges += nudge(`Er ${S.inbox.length === 1 ? "ligt 1 briefje" : `liggen ${S.inbox.length} briefjes`} in je bakje om te sorteren.`, "Sorteren", "go:bakje");
-    if (late.length) nudges += nudge(`${late.length === 1 ? "1 taak is" : `${late.length} taken zijn`} over datum. Even herplannen of doorgeven?`, "Bekijken", "go:taken", "warn");
-    if (!wm) nudges += nudge("Nog geen moment voor jezelf gepland deze week. Het mag klein zijn.", "Kies er één", "plan-rest", "lav");
-    else if (!wm.done_at && tzDayKey(new Date(wm.planned_at)) === t) nudges += nudge(`Vandaag is jouw moment: <b>${esc(wm.activity)}</b> om ${fmtTime(new Date(wm.planned_at))}. Geniet ervan.`, "Bekijken", "go:rust", "lav");
+    if (lateMine.length) nudges += nudge(`${lateMine.length === 1 ? "1 taak is" : `${lateMine.length} taken zijn`} over datum. Even herplannen of doorgeven?`, "Bekijken", "go:taken", "warn");
+    const looks = S.worries.filter((w) => w.look_at && w.look_at <= t);
+    if (looks.length) nudges += nudge(`Je wou vandaag even kijken naar ${looks.length === 1 ? "iets uit je piekerparking" : `${looks.length} dingen uit je piekerparking`}.`, "Bekijken", "go:rust", "lav");
+    if (pushSupported() && !S.me.notify_enabled && store.get("push-nudge") !== "nee") nudges += nudge("Wil je 's ochtends een seintje op je gsm met je dag?", "Aanzetten", "settings", "lav");
 
-    const busy = eventsOn(t).filter((e) => !e.allDay).length + todayTasks.length;
-    const mini = busy >= 5 ? "Volle dag vandaag. Twee minuten ademen past er altijd tussen." : busy >= 2 ? "Even tussendoor: een minimoment voor jezelf?" : "Rustig dagje? Gun jezelf iets kleins.";
-
+    const evening = h >= 19 && !S.notes.some((n) => n.day === t);
     return `${top(`${greet}, ${esc(firstName(S.me))}`, dateLine)}
       ${nudges}
+      ${evening ? `<button class="btn full lav" data-act="evening" style="margin:8px 0">${ICON.moon.replace("<svg", '<svg width="18" height="18" style="vertical-align:-3px;margin-right:6px"')}Dag afsluiten (3 minuten)</button>` : ""}
       ${agendaCard()}
       <section class="card"><h2>Vandaag te doen <span class="count">${todayTasks.length || ""}</span></h2>
         ${todayTasks.length ? `<ul class="list">${todayTasks.slice(0, 6).map(taskItem).join("")}</ul>
           ${todayTasks.length > 6 ? `<a class="small" href="#taken">en nog ${todayTasks.length - 6} →</a>` : ""}`
           : `<p class="empty">Niets dringends vandaag. Fijn.</p>`}
+        ${loose.length ? `<p class="small muted" style="margin:10px 0 0">Ergens deze week nog: ${loose.slice(0, 3).map((x) => esc(x.title)).join(", ")}${loose.length > 3 ? ` en ${loose.length - 3} meer` : ""}. <a href="#taken">Bekijk</a></p>` : ""}
       </section>
-      <section class="card soft-lav"><h2>Minimoment</h2>
-        <p class="small" style="margin:0 0 10px">${mini}</p>
-        <div class="row"><button class="btn lav small" data-act="breathe">2 min ademen</button>
-        <a class="btn ghost small" href="#rust" style="text-decoration:none;display:inline-flex;align-items:center">Iets anders kiezen</a></div>
-      </section>`;
+      ${forYouCard(true)}`;
   }
 
   function nudge(html, btn, act, cls = "") {
@@ -269,18 +330,84 @@
       ${e.location ? `<div class="small muted">${esc(e.location)}</div>` : ""}</div></div>`;
   }
 
+  // ── Voor jou: minimoment van de dag + voorgesteld moment ───────
+  const ACTIVITIES = [
+    { ico: "📖", t: "Boek lezen", when: "avond" }, { ico: "🛁", t: "Bad nemen", when: "avond" },
+    { ico: "🧘", t: "Yoga", when: "avond" }, { ico: "🧩", t: "Puzzelen", when: "avond" },
+    { ico: "🚶", t: "Wandeling", when: "dag" },
+  ];
+
+  // Zoek rustige momenten in de komende 7 dagen: avonden zonder afspraken (20u30),
+  // en in het weekend ook een namiddag (14u) voor een wandeling.
+  function suggestions() {
+    const out = [];
+    const t = todayStr();
+    for (let i = 0; i < 8; i++) {
+      const d = addDays(t, i), wd = parseYmd(d).getDay();
+      const load = eventsOn(d).filter((e) => !e.allDay).length + openTasks().filter((x) => x.due_date === d && x.due_scope === "dag").length;
+      if ((wd === 0 || wd === 6) && !(i === 0 && nowMinutes() > 13 * 60) && !busyBetween(d, 13 * 60, 16 * 60)) out.push({ day: d, time: "14:00", load, kind: "dag" });
+      if (!(i === 0 && nowMinutes() > 20 * 60) && !busyBetween(d, 19 * 60 + 30, 22 * 60 + 30)) out.push({ day: d, time: "20:30", load, kind: "avond" });
+    }
+    out.sort((a, b) => a.load - b.load || (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
+    return out.map((s, i) => {
+      const fits = ACTIVITIES.filter((a) => a.when === s.kind);
+      const act = fits[(parseYmd(s.day).getDate() + i) % fits.length];
+      return { ...s, act, dur: s.kind === "dag" ? 60 : 30 };
+    });
+  }
+  function slotLabel(s) {
+    const d = parseYmd(s.day);
+    const dayTxt = s.day === todayStr() ? "Vanavond" : s.day === addDays(todayStr(), 1) ? "Morgen" : DAYS_LONG[d.getDay()][0].toUpperCase() + DAYS_LONG[d.getDay()].slice(1);
+    return `${dayTxt} om ${s.time.replace(":", "u")}`;
+  }
+
+  function forYouCard(onToday) {
+    const mini = miniOfDay();
+    const hideMini = store.get("mini-skip") === todayStr() || miniDoneToday();
+    const up = upcomingMoment();
+    let moment = "";
+    if (up) {
+      const dt = new Date(up.planned_at);
+      moment = `<div class="foryou-moment"><div class="small muted">Jouw moment</div>
+        <div style="font-weight:800;font-size:1.05rem">${esc(up.activity)}</div>
+        <div class="small muted" style="margin-bottom:8px">${fmtDay(tzDayKey(dt))} om ${fmtTime(dt)} · ${up.duration_min} min</div>
+        <div class="row"><button class="btn lav small" data-act="rest-done" data-id="${up.id}">Gedaan ✓</button>
+        <button class="btn ghost small" data-act="rest-edit" data-id="${up.id}">Verschuiven</button>
+        <button class="btn ghost small" data-act="rest-skip" data-id="${up.id}">Lukt niet</button></div></div>`;
+    } else if (S.agendaState !== "loading") {
+      const list = suggestions();
+      const s = list.length ? list[S.suggestSkip % list.length] : null;
+      if (s) {
+        moment = `<div class="foryou-moment"><div class="small muted">Een voorstel</div>
+          <p style="margin:2px 0 10px"><b>${slotLabel(s)}</b> lijkt rustig. Zin in ${s.dur} minuten ${s.act.ico} <b>${esc(s.act.t.toLowerCase())}</b>?</p>
+          <div class="row"><button class="btn lav small" data-act="accept-suggest">Ja, graag</button>
+          <button class="btn ghost small" data-act="next-suggest">Een andere keer</button>
+          <button class="link small" data-act="plan-rest">Zelf kiezen</button></div></div>`;
+      }
+    }
+    const miniHtml = hideMini ? (miniDoneToday() ? `<p class="small" style="margin:0 0 4px">Je nam vandaag al een minimoment. 🌿</p>` : "") :
+      `<div><div class="small muted">Minimoment van vandaag</div>
+        <div style="font-weight:800">${mini.ico} ${mini.t} <span class="small muted" style="font-weight:600">· ${mini.d}</span></div>
+        <div class="row" style="margin-top:8px"><button class="btn lav small" data-act="mini:${mini.key}">Nu doen</button>
+        <button class="link small" data-act="mini-skip">Niet vandaag</button></div></div>`;
+    return `<section class="card soft-lav"><h2>Voor jou${onToday ? "" : ""}</h2>
+      ${miniHtml}${miniHtml && moment ? '<hr class="soft">' : ""}${moment}
+      ${onToday ? "" : `<p class="small muted" style="margin:12px 0 0">Je hoeft niet eerst alles af te hebben. Een moment voor jezelf hoort er gewoon bij.</p>`}</section>`;
+  }
+
   // ── Taken ──────────────────────────────────────────────────────
   function whoHtml(t) {
+    if (t.together) {
+      return `<span class="who">${S.members.map((m) => `<span class="dot" style="background:${esc(m.color)}"></span>`).join("")}samen</span>`;
+    }
     if (!t.assignee) return `<span class="muted">nog niemand</span> <button class="btn small ghost" style="min-height:28px;padding:2px 10px" data-act="take" data-id="${t.id}">Neem ik</button>`;
     const m = memberById(t.assignee);
     return `<span class="who"><span class="dot" style="background:${esc(m?.color || "#999")}"></span>${t.assignee === S.user.id ? "ik" : esc(firstName(m) || "?")}</span>`;
   }
 
   function taskItem(t) {
-    const tday = todayStr();
-    const late = t.due_date && t.due_date < tday && !t.done_at;
     const meta = [];
-    if (t.due_date) meta.push(`<span class="badge ${late ? "late" : ""}">${fmtDay(t.due_date)}</span>`);
+    if (t.due_date) meta.push(`<span class="badge ${isLate(t) ? "late" : t.due_scope !== "dag" ? "loose" : ""}">${whenLabel(t)}</span>`);
     if (t.size === "groot") meta.push(`<span class="badge groot">groot</span>`);
     if (t.photo_path) meta.push("📎");
     if (!t.done_at) meta.push(whoHtml(t));
@@ -291,27 +418,34 @@
   }
 
   function viewTaken() {
+    const openShop = S.shopping.filter((x) => !x.done).length;
     const seg = `<div class="seg"><button class="${S.takenTab === "taken" ? "on" : ""}" data-act="tab:taken">Taken</button>
-      <button class="${S.takenTab === "boodschappen" ? "on" : ""}" data-act="tab:boodschappen">Boodschappen${S.shopping.filter((x) => !x.done).length ? ` (${S.shopping.filter((x) => !x.done).length})` : ""}</button></div>`;
+      <button class="${S.takenTab === "boodschappen" ? "on" : ""}" data-act="tab:boodschappen">Boodschappen${openShop ? ` (${openShop})` : ""}</button></div>`;
     return top(S.takenTab === "taken" ? "Taken" : "Boodschappen", S.takenTab === "taken" ? "Groot en klein, zichtbaar voor jullie allebei." : "Gegroepeerd per afdeling in de winkel.") + seg +
       (S.takenTab === "taken" ? tasksBody() : shoppingBody());
   }
 
   function tasksBody() {
     const f = S.takenFilter;
-    const chips = [["alles", "Alles"], ["mij", "Van mij"], ...others().map((m) => ["u:" + m.user_id, "Van " + esc(firstName(m))]), ["niemand", "Nog niemand"]]
+    const chips = [["alles", "Alles"], ["mij", "Van mij"], ...others().map((m) => ["u:" + m.user_id, "Van " + esc(firstName(m))]), ["samen", "Samen"], ["niemand", "Nog niemand"]]
       .map(([k, l]) => `<button class="chip ${f === k ? "on" : ""}" data-act="filter:${k}">${l}</button>`).join("");
-    const pass = (t) => f === "alles" || (f === "mij" && t.assignee === S.user.id) || (f === "niemand" && !t.assignee) || (f.startsWith("u:") && t.assignee === f.slice(2));
+    const pass = (t) => f === "alles" || (f === "mij" && (t.assignee === S.user.id || t.together)) || (f === "samen" && t.together) ||
+      (f === "niemand" && !t.assignee && !t.together) || (f.startsWith("u:") && (t.assignee === f.slice(2) || t.together));
     const open = openTasks().filter(pass);
-    const t = todayStr(), wEnd = addDays(weekStart(), 7);
+    const t = todayStr(), wEnd = weekEnd(), mEnd = monthEnd();
+    const used = new Set();
+    const take = (fn) => open.filter((x) => !used.has(x.id) && fn(x)).map((x) => { used.add(x.id); return x; });
     const groups = [
-      ["Over datum", open.filter((x) => x.due_date && x.due_date < t)],
-      ["Vandaag", open.filter((x) => x.due_date === t)],
-      ["Deze week", open.filter((x) => x.due_date && x.due_date > t && x.due_date < wEnd)],
-      ["Later", open.filter((x) => x.due_date && x.due_date >= wEnd)],
-      ["Zonder datum", open.filter((x) => !x.due_date)],
+      ["Over datum", take((x) => isLate(x))],
+      ["Vandaag", take((x) => x.due_scope === "dag" && x.due_date === t)],
+      ["Deze week", take((x) => x.due_date && x.due_date <= wEnd)],
+      ["Volgende week", take((x) => x.due_date && x.due_date <= addDays(wEnd, 7) && x.due_scope !== "maand")],
+      ["Deze maand", take((x) => x.due_date && x.due_date <= mEnd)],
+      ["Later", take((x) => x.due_date)],
+      ["Zonder datum", take(() => true)],
     ].filter(([, l]) => l.length);
-    groups.forEach(([, l]) => l.sort((a, b) => (a.due_date || "9") < (b.due_date || "9") ? -1 : 1));
+    const sortKey = (x) => `${x.due_date || "9999"}-${x.due_scope === "dag" ? 0 : 1}`;
+    groups.forEach(([, l]) => l.sort((a, b) => (sortKey(a) < sortKey(b) ? -1 : sortKey(a) > sortKey(b) ? 1 : 0)));
     const done = S.tasks.filter((x) => x.done_at && pass(x)).sort((a, b) => (a.done_at < b.done_at ? 1 : -1));
 
     return `<form class="quick-add" data-form="quick-task" style="margin-top:12px"><input class="input" name="title" placeholder="Nieuwe taak…" autocomplete="off"><button class="btn">Voeg toe</button></form>
@@ -331,7 +465,7 @@
     ["Groenten & fruit", ["appel", "peer", "peren", "banaan", "bananen", "tomaat", "tomaten", "sla", "komkommer", "wortel", "paprika", "ui", "look", "aardappel", "prei", "courgette", "broccoli", "brocoli", "spinazie", "champignon", "citroen", "druif", "druiven", "aardbei", "mandarijn", "appelsien", "sinaas", "fruit", "groente", "avocado", "kiwi", "bloemkool", "witloof", "boon", "bonen", "erwt", "pompoen", "selder", "radijs", "framboos", "bes", "meloen", "watermeloen", "rode biet", "spruit", "kool", "veldsla", "rucola", "gember", "peterselie", "basilicum"]],
     ["Brood & ontbijt", ["brood", "pistolet", "croissant", "beschuit", "cornflakes", "granola", "muesli", "choco", "confituur", "speculoos", "koek", "cracker", "toast", "havermout", "pannenkoek", "wafel", "ontbijt"]],
     ["Zuivel & eieren", ["melk", "yoghurt", "kaas", "boter", "room", "ei", "eieren", "pudding", "mozzarella", "feta", "skyr", "platte kaas", "mascarpone", "parmezaan"]],
-    ["Vlees, vis & veggie", ["kip", "gehakt", "vlees", "worst", "ham", "spek", "vis", "zalm", "tonijn", "kabeljauw", "burger", "balletjes", "tofu", "tempeh", "filet", "salami", "scampi", "garnaal", "kalkoen", "veggie", "quorn"]],
+    ["Vlees, vis & veggie", ["kip", "gehakt", "vlees", "worst", "ham", "hesp", "spek", "vis", "zalm", "tonijn", "kabeljauw", "burger", "balletjes", "tofu", "tempeh", "filet", "salami", "scampi", "garnaal", "kalkoen", "veggie", "quorn"]],
     ["Droge voeding", ["pasta", "spaghetti", "macaroni", "rijst", "meel", "bloem", "suiker", "zout", "peper", "olie", "azijn", "saus", "soep", "bouillon", "kruiden", "blik", "noten", "rozijn", "couscous", "linzen", "kikkererwt", "tomatenpuree", "passata", "ketchup", "mayo", "mosterd", "honing", "thee", "koffie", "chips", "tortilla", "wraps", "nootjes"]],
     ["Dranken", ["water", "spuitwater", "sap", "limonade", "bier", "wijn", "cola", "frisdrank", "siroop"]],
     ["Overige", []],
@@ -341,9 +475,7 @@
 
   function guessSection(name) {
     const n = " " + name.toLowerCase() + " ";
-    for (const [sec, kws] of SECTIONS) {
-      for (const kw of kws) if (n.includes(" " + kw)) return sec;
-    }
+    for (const [sec, kws] of SECTIONS) for (const kw of kws) if (n.includes(" " + kw)) return sec;
     return "Overige";
   }
 
@@ -380,56 +512,50 @@
           <button class="btn small" data-act="sort-task" data-id="${x.id}">Taak</button>
           <button class="btn small ghost" data-act="sort-shop" data-id="${x.id}">Boodschap</button>
           <button class="btn small ghost" data-act="sort-event" data-id="${x.id}">Afspraak</button>
+          ${x.created_by === S.user.id ? `<button class="btn small ghost" data-act="sort-worry" data-id="${x.id}">Pieker</button>` : ""}
           <button class="btn small ghost" data-act="sort-drop" data-id="${x.id}">Laat los</button>
         </div></div></li>`;
   }
 
   // ── Rust ───────────────────────────────────────────────────────
-  const ACTIVITIES = ["📖 Boek lezen", "🧩 Puzzelen", "🧘 Yoga", "🛁 Bad nemen", "🚶 Wandeling"];
-  const MINIS = [
-    { key: "adem", ico: "🌬️", t: "Ademen", d: "2 minuten, rustig in en uit", min: 2, breathe: true },
-    { key: "lezen", ico: "📖", t: "Even lezen", d: "10 minuten, één hoofdstuk", min: 10, msg: "Pak je boek. Niets anders hoeft nu." },
-    { key: "rek", ico: "🧘", t: "Rek & strek", d: "5 minuten zachte yoga", min: 5, msg: "Strek je armen, rol je schouders, adem mee." },
-    { key: "buiten", ico: "🌳", t: "Even naar buiten", d: "5 minuten in de tuin", min: 5, msg: "Frisse lucht. Kijk omhoog, voel de grond." },
-    { key: "thee", ico: "🍵", t: "Thee in stilte", d: "5 minuten zonder scherm", min: 5, msg: "Warm kopje, telefoon weg. Gewoon zijn." },
-    { key: "puzzel", ico: "🧩", t: "Puzzelstukjes", d: "10 minuten puzzelen", min: 10, msg: "Een paar stukjes leggen. Het hoeft niet af." },
-  ];
-
   function viewRust() {
-    const wm = myWeekMoment();
     const ws = weekStart(), we = addDays(ws, 7);
     const inWeek = (r) => { const k = tzDayKey(new Date(r.done_at || r.planned_at || r.created_at)); return k >= ws && k < we; };
     const myMinis = S.rest.filter((r) => r.user_id === S.user.id && r.kind === "mini" && r.done_at && inWeek(r));
     const weekDone = S.rest.filter((r) => r.user_id === S.user.id && r.kind === "week" && r.done_at && inWeek(r));
-
-    let momentCard;
-    if (wm && !wm.done_at) {
-      const dt = new Date(wm.planned_at);
-      momentCard = `<p style="margin:0 0 4px;font-size:1.15rem;font-weight:800">${esc(wm.activity)}</p>
-        <p class="muted" style="margin:0 0 12px">${fmtDay(tzDayKey(dt))} om ${fmtTime(dt)} · ${wm.duration_min} min</p>
-        <div class="row"><button class="btn lav small" data-act="rest-done" data-id="${wm.id}">Gedaan ✓</button>
-        <button class="btn ghost small" data-act="rest-edit" data-id="${wm.id}">Verschuiven</button>
-        <button class="btn ghost small" data-act="rest-skip" data-id="${wm.id}">Lukt niet deze week</button></div>`;
-    } else if (wm && wm.done_at) {
-      momentCard = `<p style="margin:0 0 10px">Je nam deze week tijd voor jezelf: <b>${esc(wm.activity)}</b>. Mooi zo. 🌿</p>
-        <button class="btn ghost small" data-act="plan-rest">Nog een moment plannen</button>`;
-    } else {
-      momentCard = `<p style="margin:0 0 12px">Kies één moment voor jezelf deze week. Het mag klein zijn, en het mag schuiven.</p>
-        <button class="btn lav" data-act="plan-rest">Plan mijn moment</button>`;
-    }
-
     const partnerMoments = S.rest.filter((r) => r.user_id !== S.user.id && r.kind === "week" && r.planned_at && !r.done_at && inWeek(r));
-    const partnerLine = partnerMoments.length ? `<p class="small muted" style="margin:12px 0 0">${partnerMoments.map((r) => `${esc(firstName(memberById(r.user_id)))} plande: ${esc(r.activity)} (${fmtDay(tzDayKey(new Date(r.planned_at)))})`).join("<br>")}</p>` : "";
+    const partnerLine = partnerMoments.length ? `<p class="small muted" style="margin:0 4px">${partnerMoments.map((r) => `${esc(firstName(memberById(r.user_id)))} plande: ${esc(r.activity)} (${fmtDay(tzDayKey(new Date(r.planned_at)))})`).join("<br>")}</p>` : "";
 
     const total = myMinis.length + weekDone.length;
-    const summary = total === 0 ? "Deze week nog niets. Dat is oké, er is altijd een volgende kleine kans."
+    const summary = total === 0 ? "Deze week nog niets. Dat is oké, er komt altijd een volgende kleine kans."
       : `Deze week: ${weekDone.length ? `${weekDone.length} moment${weekDone.length > 1 ? "en" : ""} voor jezelf` : ""}${weekDone.length && myMinis.length ? " en " : ""}${myMinis.length ? `${myMinis.length} minimoment${myMinis.length > 1 ? "en" : ""}` : ""}. Elk moment telt.`;
+    const goods = S.notes.filter((n) => n.good && n.day >= ws);
 
     return `${top("Rust", "Kleine en grote momenten voor jezelf. Zonder moeten.")}
-      <section class="card soft-lav"><h2>Jouw moment deze week</h2>${momentCard}${partnerLine}</section>
-      <div class="section-title">Minimoment (2–10 min)</div>
+      ${forYouCard(false)}
+      ${partnerLine}
+      <div class="section-title">Alle minimomenten</div>
       <div class="rest-grid">${MINIS.map((m) => `<button class="rest-tile" data-act="mini:${m.key}"><div class="ico">${m.ico}</div><div class="t">${m.t}</div><div class="d">${m.d}</div></button>`).join("")}</div>
-      <section class="card soft-sage" style="margin-top:16px"><p style="margin:0">${summary}</p></section>`;
+      <section class="card soft-sage" style="margin-top:16px"><p style="margin:0">${summary}</p>
+        ${goods.length ? `<p class="small" style="margin:10px 0 0"><b>Wat lukte deze week:</b><br>${goods.map((n) => `· ${esc(n.good)}`).join("<br>")}</p>` : ""}</section>
+      ${worryCard()}
+      <button class="btn ghost full" data-act="evening" style="margin-top:4px">${ICON.moon.replace("<svg", '<svg width="18" height="18" style="vertical-align:-3px;margin-right:6px"')}Avondafsluiting (3 minuten)</button>`;
+  }
+
+  // ── Piekerparking (privé) ──────────────────────────────────────
+  function worryCard() {
+    const t = todayStr();
+    const list = [...S.worries].sort((a, b) => ((a.look_at || "9") < (b.look_at || "9") ? -1 : 1));
+    return `<section class="card"><h2>🅿️ Piekerparking <span class="count">alleen jij ziet dit</span></h2>
+      <p class="small muted" style="margin:0 0 10px">Zet hier wat blijft malen. Het staat veilig geparkeerd, dus je hoofd mag het even loslaten.</p>
+      <form class="quick-add" data-form="quick-worry"><input class="input" name="text" placeholder="Wat maalt er?" autocomplete="off"><button class="btn lav">Parkeer</button></form>
+      ${list.length ? `<ul class="list" style="margin-top:8px">${list.map((w) => `<li class="item"><div class="main">
+        <div class="title" style="font-weight:600">${esc(w.text)}</div>
+        <div class="meta">${w.look_at ? `<span class="badge ${w.look_at <= t ? "late" : ""}">${w.look_at <= t ? "nu even naar kijken" : "kijken: " + fmtDay(w.look_at)}</span>` : `<span class="muted">geparkeerd</span>`}</div>
+        <div class="sort-btns"><button class="btn small ghost" data-act="worry-done" data-id="${w.id}">Losgelaten</button>
+          <button class="btn small ghost" data-act="worry-task" data-id="${w.id}">Maak er een taak van</button>
+          <button class="btn small ghost" data-act="worry-later" data-id="${w.id}">Later bekijken</button></div></div></li>`).join("")}</ul>`
+        : `<p class="empty small" style="margin-top:8px">Niets geparkeerd.</p>`}</section>`;
   }
 
   // ── Sheets (onderbladen) ───────────────────────────────────────
@@ -442,13 +568,39 @@
   }
   function closeSheet() { stopRecognition(); overlay.innerHTML = ""; if (S.pendingRender) render(); }
 
+  // "Vandaag niet vergeten" — één keer per dag, bij het eerste openen
+  function maybeDailySheet() {
+    if (!S.me || store.get("daily") === todayStr() || overlay.innerHTML) return;
+    const t = todayStr();
+    const evs = S.agendaState === "ok" ? eventsOn(t) : [];
+    const mine = openTasks().filter((x) => dueToday(x) && isMine(x));
+    const loose = openTasks().filter((x) => looseThisWeek(x) && isMine(x));
+    const endingSoon = parseYmd(t).getDay() >= 4 || parseYmd(t).getDay() === 0 ? loose.filter((x) => x.due_date <= weekEnd()) : [];
+    const looks = S.worries.filter((w) => w.look_at && w.look_at <= t);
+    if (!evs.length && !mine.length && !endingSoon.length && !S.inbox.length && !looks.length) { store.set("daily", t); return; }
+    const mini = miniOfDay();
+    const li = (txt) => `<li style="margin:6px 0">${txt}</li>`;
+    openSheet(`<h3>Vandaag niet vergeten</h3>
+      <p class="small muted" style="margin:0 0 6px">${new Intl.DateTimeFormat("nl-BE", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</p>
+      ${evs.length ? `<div class="day-label">Afspraken</div><ul style="padding-left:18px;margin:4px 0">${evs.map((e) => li(`<b>${e.allDay ? "hele dag" : fmtTime(new Date(e.start))}</b> ${esc(e.title)}`)).join("")}</ul>` : ""}
+      ${mine.length ? `<div class="day-label">Te doen</div><ul style="padding-left:18px;margin:4px 0">${mine.map((x) => li(`${esc(x.title)}${x.together ? " <span class='muted small'>(samen)</span>" : ""}${isLate(x) ? " <span class='badge late'>over datum</span>" : ""}`)).join("")}</ul>` : ""}
+      ${endingSoon.length ? `<div class="day-label">Nog deze week</div><ul style="padding-left:18px;margin:4px 0">${endingSoon.map((x) => li(esc(x.title))).join("")}</ul>` : ""}
+      ${looks.length ? `<p class="small" style="margin:10px 0 0">🅿️ Je wou vandaag even kijken naar ${looks.length === 1 ? "iets" : looks.length + " dingen"} uit je piekerparking.</p>` : ""}
+      ${S.inbox.length ? `<p class="small" style="margin:10px 0 0">📥 ${S.inbox.length} ${S.inbox.length === 1 ? "briefje" : "briefjes"} in je bakje.</p>` : ""}
+      <p class="small" style="margin:10px 0 0">🌿 Minimoment van vandaag: <b>${mini.ico} ${mini.t}</b></p>
+      <button class="btn full" id="daily-ok" style="margin-top:16px">Oké, gezien</button>`, (sh) => {
+      sh.querySelector("#daily-ok").addEventListener("click", closeSheet);
+    });
+    store.set("daily", t);
+  }
+
   // Dump
   let recog = null;
   function stopRecognition() { try { recog && recog.stop(); } catch (_) { /* */ } recog = null; }
 
   function openDump() {
     const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-    let photoBlob = null;
+    let photoBlob = null, asWorry = false;
     openSheet(`<h3>Hoofd leegmaken</h3>
       <p class="small muted" style="margin:0 0 10px">Schrijf, spreek in of fotografeer. Elke regel wordt een apart briefje in je bakje.</p>
       <textarea class="input" id="dump-text" placeholder="Turnzak wassen&#10;Cadeau voor feestje zaterdag&#10;Oma vragen voor woensdag…"></textarea>
@@ -458,6 +610,7 @@
         <input type="file" id="dump-file" accept="image/*" capture="environment" hidden>
       </div>
       ${SR ? "" : `<p class="small muted">Tip: gebruik het microfoontje van je toetsenbord om in te spreken.</p>`}
+      <div class="chips" style="margin-top:10px"><button type="button" class="chip lav" id="dump-worry">🅿️ Het is een pieker (alleen voor mij)</button></div>
       <div id="dump-preview"></div>
       <button class="btn full" id="dump-save" style="margin-top:14px">In mijn bakje</button>`, (sheet) => {
       const ta = sheet.querySelector("#dump-text");
@@ -481,6 +634,8 @@
         recog.onerror = () => toast("Inspreken lukte niet. Probeer het microfoontje van je toetsenbord.");
         recog.start(); mic.classList.add("rec"); mic.innerHTML = `${ICON.mic} Stop`;
       });
+      const wbtn = sheet.querySelector("#dump-worry"), save = sheet.querySelector("#dump-save");
+      wbtn.addEventListener("click", () => { asWorry = !asWorry; wbtn.classList.toggle("on", asWorry); save.textContent = asWorry ? "Parkeer het" : "In mijn bakje"; sheet.querySelector("#dump-cam").disabled = asWorry; });
       const file = sheet.querySelector("#dump-file");
       sheet.querySelector("#dump-cam").addEventListener("click", () => file.click());
       file.addEventListener("change", async () => {
@@ -489,9 +644,15 @@
         const url = URL.createObjectURL(photoBlob);
         sheet.querySelector("#dump-preview").innerHTML = `<img class="photo-big" src="${url}" alt="foto">`;
       });
-      sheet.querySelector("#dump-save").addEventListener("click", async (e) => {
+      save.addEventListener("click", async (e) => {
         stopRecognition();
         const lines = ta.value.split("\n").map((l) => l.trim()).filter(Boolean);
+        if (asWorry) {
+          if (!lines.length) { closeSheet(); return; }
+          await sb.from("worries").insert(lines.map((text) => ({ text })));
+          closeSheet(); await reloadNow("worries"); render();
+          return toast("Geparkeerd. Je hoeft het nu niet meer vast te houden.");
+        }
         if (!lines.length && !photoBlob) { closeSheet(); return; }
         e.target.disabled = true; e.target.textContent = "Bewaren…";
         try {
@@ -501,7 +662,7 @@
           const { error } = await sb.from("inbox_items").insert(rows);
           if (error) throw error;
           closeSheet();
-          await reloaders.inbox_items(); render();
+          await reloadNow("inbox_items"); render();
           toast(rows.length === 1 ? "In je bakje. Je mag het even loslaten." : `${rows.length} briefjes in je bakje. Even loslaten.`);
         } catch (err) { e.target.disabled = false; e.target.textContent = "In mijn bakje"; toast("Bewaren lukte niet: " + (err.message || err)); }
       });
@@ -536,18 +697,27 @@
   }
 
   // Taak bewerken
-  function openTask(task, fromInbox) {
+  function openTask(task, fromInbox, fromWorry) {
     const isNew = !task.id;
-    const t = { title: "", notes: "", size: "klein", due_date: null, assignee: null, photo_path: null, ...task };
-    const dateChips = [["", "Geen"], [todayStr(), "Vandaag"], [addDays(todayStr(), 1), "Morgen"], [nextSaturday(), "Weekend"], [nextMonday(), "Volgende week"]];
-    const who = [...S.members.map((m) => [m.user_id, m.user_id === S.user.id ? "Ik" : firstName(m)]), ["", "Nog niemand"]];
+    const t = { title: "", notes: "", size: "klein", due_date: null, due_scope: "dag", assignee: null, together: false, photo_path: null, ...task };
+    const tday = todayStr();
+    const nextWeekEnd = addDays(weekEnd(), 7);
+    const nextMonthEnd = monthEnd(addDays(monthEnd(), 1));
+    const whenChips = [
+      ["geen", "Geen", null, "dag"], ["vandaag", "Vandaag", tday, "dag"], ["morgen", "Morgen", addDays(tday, 1), "dag"],
+      ["weekend", "Weekend", nextSaturday(), "dag"], ["week", "Ergens deze week", weekEnd(), "week"],
+      ["volgweek", "Volgende week", nextWeekEnd, "week"], ["maand", "Deze maand", monthEnd(), "maand"], ["volgmaand", "Volgende maand", nextMonthEnd, "maand"],
+    ];
+    const curKey = () => (whenChips.find(([, , d, sc]) => (d || null) === (t.due_date || null) && (d === null || sc === t.due_scope)) || [""])[0];
+    const whoKey = () => (t.together ? "__samen" : t.assignee || "");
+    const who = [...S.members.map((m) => [m.user_id, m.user_id === S.user.id ? "Ik" : firstName(m)]), ["__samen", "Samen"], ["", "Nog niemand"]];
     openSheet(`<h3>${isNew ? "Nieuwe taak" : "Taak"}</h3>
       <label class="lbl" for="t-title">Wat?</label><input class="input" id="t-title" value="${esc(t.title)}" autocomplete="off">
       <label class="lbl">Wanneer?</label>
-      <div class="chips" id="t-dates">${dateChips.map(([v, l]) => `<button type="button" class="chip ${(t.due_date || "") === v ? "on" : ""}" data-v="${v}">${l}</button>`).join("")}</div>
-      <input class="input" type="date" id="t-date" value="${t.due_date || ""}" style="margin-top:8px">
+      <div class="chips" id="t-dates">${whenChips.map(([k, l]) => `<button type="button" class="chip ${curKey() === k ? "on" : ""}" data-v="${k}">${l}</button>`).join("")}</div>
+      <div class="row" style="margin-top:8px"><span class="small muted">Of een vaste dag:</span><input class="input" type="date" id="t-date" value="${t.due_scope === "dag" && t.due_date ? t.due_date : ""}" style="max-width:190px"></div>
       <label class="lbl">Wie?</label>
-      <div class="chips" id="t-who">${who.map(([v, l]) => `<button type="button" class="chip ${(t.assignee || "") === v ? "on" : ""}" data-v="${v}">${esc(l)}</button>`).join("")}</div>
+      <div class="chips" id="t-who">${who.map(([v, l]) => `<button type="button" class="chip ${whoKey() === v ? "on" : ""}" data-v="${v}">${esc(l)}</button>`).join("")}</div>
       <label class="lbl">Grootte</label>
       <div class="chips" id="t-size"><button type="button" class="chip ${t.size === "klein" ? "on" : ""}" data-v="klein">Klein (even snel)</button><button type="button" class="chip lav ${t.size === "groot" ? "on" : ""}" data-v="groot">Groot (vraagt tijd)</button></div>
       <label class="lbl" for="t-notes">Notitie</label><textarea class="input" id="t-notes" style="min-height:80px">${esc(t.notes || "")}</textarea>
@@ -560,29 +730,30 @@
         const b = e.target.closest(".chip"); if (!b) return;
         sh.querySelectorAll(id + " .chip").forEach((c) => c.classList.toggle("on", c === b)); cb(b.dataset.v);
       });
-      pick("#t-dates", (v) => { t.due_date = v || null; sh.querySelector("#t-date").value = v; });
-      sh.querySelector("#t-date").addEventListener("change", (e) => { t.due_date = e.target.value || null; sh.querySelectorAll("#t-dates .chip").forEach((c) => c.classList.toggle("on", c.dataset.v === (t.due_date || ""))); });
-      pick("#t-who", (v) => { t.assignee = v || null; });
+      pick("#t-dates", (k) => { const c = whenChips.find((x) => x[0] === k); t.due_date = c[2]; t.due_scope = c[3]; sh.querySelector("#t-date").value = t.due_scope === "dag" && t.due_date ? t.due_date : ""; });
+      sh.querySelector("#t-date").addEventListener("change", (e) => { t.due_date = e.target.value || null; t.due_scope = "dag"; sh.querySelectorAll("#t-dates .chip").forEach((c) => c.classList.toggle("on", c.dataset.v === curKey())); });
+      pick("#t-who", (v) => { t.together = v === "__samen"; t.assignee = t.together || !v ? null : v; });
       pick("#t-size", (v) => { t.size = v; });
       if (isNew) setTimeout(() => sh.querySelector("#t-title").focus(), 120);
       sh.querySelector("#t-save").addEventListener("click", async (e) => {
         const title = sh.querySelector("#t-title").value.trim();
         if (!title) { sh.querySelector("#t-title").focus(); return; }
         e.target.disabled = true;
-        const row = { title, notes: sh.querySelector("#t-notes").value.trim() || null, size: t.size, due_date: t.due_date, assignee: t.assignee, photo_path: t.photo_path };
+        const row = { title, notes: sh.querySelector("#t-notes").value.trim() || null, size: t.size, due_date: t.due_date, due_scope: t.due_date ? t.due_scope : "dag", assignee: t.assignee, together: t.together, photo_path: t.photo_path };
         const res = isNew ? await sb.from("tasks").insert(row) : await sb.from("tasks").update(row).eq("id", t.id);
         if (res.error) { e.target.disabled = false; return toast("Bewaren lukte niet."); }
         if (fromInbox) await sb.from("inbox_items").delete().eq("id", fromInbox.id);
-        closeSheet(); await Promise.all([reloaders.tasks(), reloaders.inbox_items()]); render();
-        toast(isNew ? (t.assignee && t.assignee !== S.user.id ? `Doorgegeven aan ${firstName(memberById(t.assignee))}.` : "Taak bewaard.") : "Bewaard.");
+        if (fromWorry) await sb.from("worries").update({ resolved_at: new Date().toISOString() }).eq("id", fromWorry.id);
+        closeSheet(); await Promise.all([reloadNow("tasks"), reloadNow("inbox_items"), reloadNow("worries")]); render();
+        toast(isNew ? (t.together ? "Taak voor jullie samen." : t.assignee && t.assignee !== S.user.id ? `Doorgegeven aan ${firstName(memberById(t.assignee))}.` : "Taak bewaard.") : "Bewaard.");
       });
       const del = sh.querySelector("#t-del");
       if (del) del.addEventListener("click", async () => {
         const copy = { ...S.tasks.find((x) => x.id === t.id) };
         await sb.from("tasks").delete().eq("id", t.id);
-        closeSheet(); await reloaders.tasks(); render();
+        closeSheet(); await reloadNow("tasks"); render();
         toast("Taak verwijderd.", "Ongedaan maken", async () => {
-          const { id, household_id, ...rest } = copy; await sb.from("tasks").insert({ id, ...rest }); await reloaders.tasks(); render();
+          const { id, household_id, ...rest } = copy; await sb.from("tasks").insert({ id, ...rest }); await reloadNow("tasks"); render();
         });
       });
     });
@@ -623,7 +794,7 @@
         const title = sh.querySelector("#e-title").value.trim() || "Afspraak";
         const url = gcalLink({ title, details: sh.querySelector("#e-details").value.trim(), date: sh.querySelector("#e-date").value || todayStr(), start: sh.querySelector("#e-start").value || "09:00", end: sh.querySelector("#e-end").value, allDay: ev.allDay });
         window.open(url, "_blank", "noopener");
-        if (fromInbox) { await sb.from("inbox_items").delete().eq("id", fromInbox.id); await reloaders.inbox_items(); }
+        if (fromInbox) { await sb.from("inbox_items").delete().eq("id", fromInbox.id); await reloadNow("inbox_items"); }
         closeSheet(); render();
         toast("Vergeet niet in Google Agenda op Opslaan te tikken.");
         setTimeout(loadAgenda, 20000);
@@ -631,19 +802,19 @@
     });
   }
 
-  // Rustmoment plannen
-  function openPlanRest(existing) {
+  // Rustmoment zelf kiezen of verschuiven (geen blokkering in de agenda)
+  function openPlanRest(existing, prefill) {
     const now = new Date();
     const p = existing
       ? { activity: existing.activity, day: tzDayKey(new Date(existing.planned_at)), time: fmtTime(new Date(existing.planned_at)), dur: existing.duration_min }
-      : { activity: ACTIVITIES[0].slice(3), day: todayStr(), time: now.getHours() >= 20 ? "21:00" : "20:30", dur: 30 };
+      : { activity: prefill?.activity || "📖 Boek lezen", day: prefill?.day || todayStr(), time: prefill?.time || (now.getHours() >= 20 ? "21:00" : "20:30"), dur: prefill?.dur || 30 };
     const days = Array.from({ length: 7 }, (_, i) => addDays(todayStr(), i));
-    const actLabels = ACTIVITIES.map((a) => a.slice(3));
-    const custom = !actLabels.includes(p.activity);
+    const labels = ACTIVITIES.map((a) => `${a.ico} ${a.t}`);
+    const custom = !labels.includes(p.activity);
     openSheet(`<h3>${existing ? "Moment verschuiven" : "Een moment voor jezelf"}</h3>
-      <p class="small muted" style="margin:0">Kies wat je deugd doet. Het mag kort zijn.</p>
+      <p class="small muted" style="margin:0">Kies wat je deugd doet. Kort mag, schuiven mag.</p>
       <label class="lbl">Wat?</label>
-      <div class="chips" id="r-act">${ACTIVITIES.map((a) => `<button type="button" class="chip lav ${p.activity === a.slice(3) ? "on" : ""}" data-v="${esc(a.slice(3))}">${a}</button>`).join("")}
+      <div class="chips" id="r-act">${labels.map((a) => `<button type="button" class="chip lav ${p.activity === a ? "on" : ""}" data-v="${esc(a)}">${esc(a)}</button>`).join("")}
         <button type="button" class="chip lav ${custom ? "on" : ""}" data-v="__eigen">✏️ Iets anders</button></div>
       <input class="input" id="r-custom" placeholder="Bv. muziek luisteren" value="${custom ? esc(p.activity) : ""}" ${custom ? "" : "hidden"} style="margin-top:8px">
       <label class="lbl">Wanneer?</label>
@@ -651,8 +822,7 @@
       <div class="row" style="margin-top:8px"><input class="input" type="time" id="r-time" value="${p.time}" style="max-width:160px"></div>
       <label class="lbl">Hoe lang?</label>
       <div class="chips" id="r-dur">${[15, 30, 60, 90].map((m) => `<button type="button" class="chip lav ${p.dur === m ? "on" : ""}" data-v="${m}">${m} min</button>`).join("")}</div>
-      <label class="row small" style="margin-top:16px;gap:10px"><input type="checkbox" id="r-cal" style="width:20px;height:20px"> Ook in de gezinsagenda zetten, zodat iedereen weet dat je dan even "bezet" bent</label>
-      <button class="btn lav full" id="r-save" style="margin-top:16px">${existing ? "Verschuif" : "Plan het"}</button>`, (sh) => {
+      <button class="btn lav full" id="r-save" style="margin-top:18px">${existing ? "Verschuif" : "Plan het"}</button>`, (sh) => {
       const pick = (id, cb) => sh.querySelector(id).addEventListener("click", (e) => {
         const b = e.target.closest(".chip"); if (!b) return;
         sh.querySelectorAll(id + " .chip").forEach((c) => c.classList.toggle("on", c === b)); cb(b.dataset.v);
@@ -662,28 +832,77 @@
       pick("#r-day", (v) => { p.day = v; });
       pick("#r-dur", (v) => { p.dur = Number(v); });
       sh.querySelector("#r-save").addEventListener("click", async (e) => {
-        const activity = (p.activity || "").trim() || "Tijd voor mezelf";
-        const time = sh.querySelector("#r-time").value || "20:30";
-        const [y, mo, d] = p.day.split("-").map(Number); const [hh, mm] = time.split(":").map(Number);
-        const planned = new Date(y, mo - 1, d, hh, mm);
         e.target.disabled = true;
-        const row = { activity, planned_at: planned.toISOString(), duration_min: p.dur, kind: "week" };
-        const res = existing ? await sb.from("rest_moments").update(row).eq("id", existing.id) : await sb.from("rest_moments").insert(row);
-        if (res.error) { e.target.disabled = false; return toast("Bewaren lukte niet."); }
-        if (sh.querySelector("#r-cal").checked) {
-          const endD = new Date(planned.getTime() + p.dur * 60000);
-          window.open(gcalLink({ title: `${firstName(S.me)}: ${activity} (me-time)`, details: "Even tijd voor mezelf 🌿", date: p.day, start: time, end: `${pad(endD.getHours())}:${pad(endD.getMinutes())}`, allDay: false }), "_blank", "noopener");
-        }
-        closeSheet(); await reloaders.rest_moments(); render();
+        const ok = await saveMoment(existing, (p.activity || "").trim() || "Tijd voor mezelf", p.day, sh.querySelector("#r-time").value || "20:30", p.dur);
+        if (!ok) { e.target.disabled = false; return; }
+        closeSheet(); render();
         toast(existing ? "Verschoven. Flexibel is ook goed." : "Gepland. Dit moment is van jou.");
       });
     });
   }
 
-  // Ademen en minimoment-timer
+  async function saveMoment(existing, activity, day, time, dur) {
+    const [y, mo, d] = day.split("-").map(Number); const [hh, mm] = time.split(":").map(Number);
+    const row = { activity, planned_at: new Date(y, mo - 1, d, hh, mm).toISOString(), duration_min: dur, kind: "week" };
+    const res = existing ? await sb.from("rest_moments").update(row).eq("id", existing.id) : await sb.from("rest_moments").insert(row);
+    if (res.error) { toast("Bewaren lukte niet."); return false; }
+    await reloadNow("rest_moments");
+    return true;
+  }
+
+  // ── Avondafsluiting ────────────────────────────────────────────
+  function openEvening() {
+    const t = todayStr(), tm = addDays(t, 1);
+    const doneToday = S.tasks.filter((x) => x.done_at && tzDayKey(new Date(x.done_at)) === t && x.done_by === S.user.id).length;
+    const evs = S.agendaState === "ok" ? eventsOn(tm) : [];
+    const tmTasks = openTasks().filter((x) => isMine(x) && x.due_scope === "dag" && x.due_date === tm);
+    const steps = [];
+    if (S.inbox.length) steps.push(`<div class="phase">Je bakje</div><p>Er ${S.inbox.length === 1 ? "ligt nog 1 briefje" : `liggen nog ${S.inbox.length} briefjes`}. Ze zijn veilig bewaard: sorteren mag ook morgen.</p>
+      <div class="row" style="justify-content:center"><button class="btn ghost" data-ev="bakje">Nu even sorteren</button><button class="btn lav" data-ev="next">Morgen is goed</button></div>`);
+    steps.push(`<div class="phase">Wat lukte vandaag?</div><p>${doneToday ? `Je vinkte vandaag ${doneToday} ${doneToday === 1 ? "ding" : "dingen"} af. ` : ""}Eén ding is genoeg, groot of klein.</p>
+      <textarea class="input" id="ev-good" placeholder="Bv. rustig ontbijt, de wasmand leeg, een goed gesprek" style="min-height:80px;max-width:420px"></textarea>
+      <div class="row" style="justify-content:center"><button class="btn lav" data-ev="good">Verder</button></div>`);
+    steps.push(`<div class="phase">Wat maalt er nog?</div><p>Schrijf het op, het gaat naar je piekerparking. Alleen jij ziet het. Morgen kijk je er rustig naar.</p>
+      <textarea class="input" id="ev-worry" placeholder="Eén ding per regel… of laat leeg" style="min-height:80px;max-width:420px"></textarea>
+      <div class="row" style="justify-content:center"><button class="btn lav" data-ev="worry">Parkeer en verder</button></div>`);
+    steps.push(`<div class="phase">Morgen</div>
+      <div style="text-align:left;max-width:360px;margin:0 auto">${evs.length ? evs.map((e) => `<div>· <b>${e.allDay ? "hele dag" : fmtTime(new Date(e.start))}</b> ${esc(e.title)}</div>`).join("") : `<div class="muted">Geen afspraken in de gezinsagenda.</div>`}
+      ${tmTasks.length ? `<div style="margin-top:8px">${tmTasks.map((x) => `<div>· ${esc(x.title)}</div>`).join("")}</div>` : ""}</div>
+      <p>Alles staat genoteerd. Jij hoeft het niet te onthouden.</p>
+      <div class="row" style="justify-content:center"><button class="btn lav" data-ev="next">Verder</button></div>`);
+    steps.push(`<div style="font-size:3rem">🌙</div><div class="phase">Klaar. Je hoofd mag uit.</div>
+      <div class="row" style="justify-content:center"><button class="btn ghost" data-ev="breathe">Nog 2 minuten ademen</button><button class="btn lav" data-ev="close">Welterusten</button></div>`);
+    let i = 0;
+    const show = () => {
+      overlay.innerHTML = `<div class="calm evening"><div class="ev-step">${steps[i]}</div>
+        <div class="dots">${steps.map((_, k) => `<span class="${k === i ? "on" : ""}"></span>`).join("")}</div>
+        ${i < steps.length - 1 ? `<button class="link" data-ev="close" style="color:var(--muted)">Stoppen</button>` : ""}</div>`;
+    };
+    show();
+    overlay.onclick = async (e) => {
+      const b = e.target.closest("[data-ev]"); if (!b) return;
+      const a = b.dataset.ev;
+      if (a === "close") { overlay.onclick = null; overlay.innerHTML = ""; render(); return; }
+      if (a === "bakje") { overlay.onclick = null; overlay.innerHTML = ""; location.hash = "bakje"; return; }
+      if (a === "breathe") { overlay.onclick = null; startBreathing(); return; }
+      if (a === "good") {
+        const good = overlay.querySelector("#ev-good").value.trim();
+        if (good) { await sb.from("day_notes").upsert({ day: t, good }); }
+        else { await sb.from("day_notes").upsert({ day: t, good: null }); }
+        reloadNow("day_notes");
+      }
+      if (a === "worry") {
+        const lines = overlay.querySelector("#ev-worry").value.split("\n").map((s) => s.trim()).filter(Boolean);
+        if (lines.length) { await sb.from("worries").insert(lines.map((text) => ({ text, look_at: tm }))); reloadNow("worries"); }
+      }
+      i = Math.min(i + 1, steps.length - 1); show();
+    };
+  }
+
+  // ── Ademen en minimoment-timer ─────────────────────────────────
   let calmTimer = null, calmTick = null;
   function clearCalm() { clearInterval(calmTimer); clearTimeout(calmTimer); clearInterval(calmTick); calmTimer = null; calmTick = null; }
-  function stopCalm() { clearCalm(); overlay.innerHTML = ""; }
+  function stopCalm() { clearCalm(); overlay.innerHTML = ""; render(); }
 
   function startBreathing() {
     const total = 120; let left = total, phase = 0;
@@ -726,7 +945,7 @@
 
   async function logMini(activity) {
     await sb.from("rest_moments").insert({ activity, kind: "mini", done_at: new Date().toISOString(), duration_min: 5 });
-    await reloaders.rest_moments(); safeRender();
+    await reloadNow("rest_moments"); safeRender();
   }
 
   function chime() {
@@ -742,12 +961,69 @@
     } catch (_) { /* geen geluid */ }
   }
 
+  // ── Meldingen (push) ───────────────────────────────────────────
+  const pushSupported = () => "serviceWorker" in navigator && "PushManager" in window && "Notification" in window && !!C.vapidPublicKey;
+  const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const isStandalone = () => window.matchMedia?.("(display-mode: standalone)").matches || navigator.standalone === true;
+  function b64ToBytes(b64) {
+    const pad64 = "=".repeat((4 - (b64.length % 4)) % 4);
+    const raw = atob((b64 + pad64).replace(/-/g, "+").replace(/_/g, "/"));
+    return Uint8Array.from([...raw].map((c) => c.charCodeAt(0)));
+  }
+  async function currentSubscription() {
+    try { const reg = await navigator.serviceWorker.getRegistration(); return reg ? await reg.pushManager.getSubscription() : null; } catch (_) { return null; }
+  }
+  function waitActive(reg) {
+    if (reg.active) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      const sw = reg.installing || reg.waiting;
+      const t = setTimeout(() => reject(new Error("De meldingsdienst startte niet op. Herlaad de app en probeer opnieuw.")), 10000);
+      if (!sw) { clearTimeout(t); return reject(new Error("De meldingsdienst kon niet starten.")); }
+      sw.addEventListener("statechange", () => { if (sw.state === "activated") { clearTimeout(t); resolve(); } });
+    });
+  }
+  async function enablePush() {
+    if (!pushSupported()) throw new Error("Dit toestel of deze browser ondersteunt geen meldingen.");
+    const perm = await Notification.requestPermission();
+    if (perm !== "granted") throw new Error("Je gaf geen toestemming voor meldingen. Dat kan je later nog aanpassen in de instellingen van je browser of gsm.");
+    const reg = await navigator.serviceWorker.register("sw.js");
+    await waitActive(reg);
+    let sub = await reg.pushManager.getSubscription();
+    if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(C.vapidPublicKey) });
+    const j = sub.toJSON();
+    const { error } = await sb.from("push_subscriptions").upsert({ endpoint: j.endpoint, p256dh: j.keys.p256dh, auth: j.keys.auth }, { onConflict: "endpoint" });
+    if (error) throw error;
+    await sb.from("members").update({ notify_enabled: true }).eq("user_id", S.user.id);
+    await reloadMembers();
+  }
+  async function disablePushHere() {
+    const sub = await currentSubscription();
+    if (sub) { await sb.from("push_subscriptions").delete().eq("endpoint", sub.endpoint); await sub.unsubscribe().catch(() => {}); }
+  }
+
   // Instellingen
-  function openSettings() {
+  async function openSettings() {
     const code = S.household?.join_code || "";
     const shareText = `Doe mee in onze gezinsapp Rustpunt: ${location.origin + location.pathname}\nMaak een account en kies "Ik heb een gezinscode": ${code}`;
     const agendaTxt = { ok: "Gekoppeld ✓ (enkel lezen)", loading: "Laden…", off: "Nog niet gekoppeld", notset: "Geheim adres ontbreekt nog", error: "Tijdelijk niet bereikbaar" }[S.agendaState];
+    const sub = pushSupported() ? await currentSubscription() : null;
+    const hereOn = !!sub && Notification.permission === "granted";
+    const morning = (S.me.notify_morning || "06:30").slice(0, 5), evening = (S.me.notify_evening || "").slice(0, 5);
+    let pushHtml;
+    if (!pushSupported()) {
+      pushHtml = isIOS() && !isStandalone()
+        ? `<p class="small" style="margin:0">Op een iPhone werken meldingen alleen als Rustpunt op je beginscherm staat. Zet de app via de deelknop op je beginscherm, open ze van daar, en kom hier terug.</p>`
+        : `<p class="small muted" style="margin:0">Deze browser ondersteunt geen meldingen. Probeer Chrome, of zet de app op je startscherm.</p>`;
+    } else {
+      pushHtml = `<p class="small" style="margin:0 0 8px">${hereOn ? "Meldingen staan aan op dit toestel ✓" : "Nog geen meldingen op dit toestel."}</p>
+        <div class="row"><label class="small" style="min-width:150px">☀️ Ochtendoverzicht om</label><input class="input" type="time" id="n-morning" value="${morning}" style="max-width:130px"></div>
+        <div class="row" style="margin-top:8px"><label class="small" style="min-width:150px">🌙 Avondafsluiting om</label><input class="input" type="time" id="n-evening" value="${evening}" style="max-width:130px"><span class="small muted">leeg = geen</span></div>
+        <div class="row" style="margin-top:10px">${hereOn ? `<button class="btn small" id="n-save">Bewaar uren</button><button class="btn ghost small" id="n-test">Stuur een testmelding</button><button class="btn ghost small" id="n-off">Uit op dit toestel</button>`
+          : `<button class="btn" id="n-on">Meldingen aanzetten</button><button class="link small" id="n-no">Nee, dank je</button>`}</div>
+        <div class="small err" id="n-msg"></div>`;
+    }
     openSheet(`<h3>Instellingen</h3>
+      <label class="lbl">Meldingen op je gsm</label>${pushHtml}
       <label class="lbl" for="s-name">Jouw naam</label>
       <div class="quick-add"><input class="input" id="s-name" value="${esc(S.me.display_name)}"><button class="btn" id="s-name-save">Bewaar</button></div>
       <label class="lbl">Gezinscode</label>
@@ -759,10 +1035,35 @@
       <label class="lbl">Gezin</label>
       <p class="small" style="margin:0">${S.members.map((m) => `<span class="who" style="margin-right:12px"><span class="dot" style="background:${esc(m.color)}"></span>${esc(m.display_name)}</span>`).join("")}</p>
       <button class="btn ghost full" id="s-out" style="margin-top:20px">Uitloggen</button>`, (sh) => {
+      const msg = (t, ok) => { const m = sh.querySelector("#n-msg"); if (m) { m.textContent = t; m.className = "small " + (ok ? "muted" : "err"); } };
+      const times = () => ({ notify_morning: sh.querySelector("#n-morning").value || null, notify_evening: sh.querySelector("#n-evening").value || null });
+      sh.querySelector("#n-on")?.addEventListener("click", async (e) => {
+        e.target.disabled = true; msg("Even geduld…", true);
+        try {
+          await enablePush();
+          await sb.from("members").update(times()).eq("user_id", S.user.id); await reloadMembers();
+          closeSheet(); toast("Meldingen staan aan. 🌿"); openSettings();
+        } catch (err) { e.target.disabled = false; msg(err.message || String(err)); }
+      });
+      sh.querySelector("#n-no")?.addEventListener("click", () => { store.set("push-nudge", "nee"); closeSheet(); render(); });
+      sh.querySelector("#n-save")?.addEventListener("click", async () => {
+        await sb.from("members").update({ ...times(), notify_enabled: true }).eq("user_id", S.user.id); await reloadMembers(); msg("Bewaard ✓", true);
+      });
+      sh.querySelector("#n-test")?.addEventListener("click", async () => {
+        msg("Testmelding verstuurd… die komt binnen enkele seconden.", true);
+        const { data, error } = await sb.functions.invoke("meldingen", { body: { mode: "test" } });
+        if (error || !data?.sent) msg("De testmelding lukte niet. Zet meldingen eens uit en weer aan.");
+      });
+      sh.querySelector("#n-off")?.addEventListener("click", async () => {
+        await disablePushHere();
+        const { count } = await sb.from("push_subscriptions").select("id", { count: "exact", head: true });
+        if (!count) { await sb.from("members").update({ notify_enabled: false }).eq("user_id", S.user.id); await reloadMembers(); }
+        closeSheet(); toast("Meldingen uit op dit toestel.");
+      });
       sh.querySelector("#s-name-save").addEventListener("click", async () => {
         const v = sh.querySelector("#s-name").value.trim(); if (!v) return;
         await sb.from("members").update({ display_name: v }).eq("user_id", S.user.id);
-        await loadAll(); closeSheet(); render(); toast("Naam aangepast.");
+        await reloadMembers(); closeSheet(); render(); toast("Naam aangepast.");
       });
       sh.querySelector("#s-share").addEventListener("click", async () => {
         if (navigator.share) { try { await navigator.share({ title: "Rustpunt", text: shareText }); return; } catch (_) { /* geannuleerd */ } }
@@ -779,10 +1080,22 @@
       sh.querySelector("#sec").addEventListener("click", async (e) => {
         const b = e.target.closest(".chip"); if (!b) return;
         await sb.from("shopping_items").update({ section: b.dataset.v }).eq("id", item.id);
-        closeSheet(); await reloaders.shopping_items(); render();
+        closeSheet(); await reloadNow("shopping_items"); render();
       });
       sh.querySelector("#sec-del").addEventListener("click", async () => {
-        await sb.from("shopping_items").delete().eq("id", item.id); closeSheet(); await reloaders.shopping_items(); render();
+        await sb.from("shopping_items").delete().eq("id", item.id); closeSheet(); await reloadNow("shopping_items"); render();
+      });
+    });
+  }
+
+  function openWorryLater(w) {
+    const opts = [[addDays(todayStr(), 1), "Morgen"], [nextSaturday(), "Zaterdag"], [addDays(todayStr(), 7), "Over een week"], ["", "Gewoon laten staan"]];
+    openSheet(`<h3>Wanneer kijk je ernaar?</h3><p class="small muted" style="margin:0 0 8px">${esc(w.text)}</p>
+      <div class="chips" id="wl">${opts.map(([v, l]) => `<button class="chip lav" data-v="${v}">${l}</button>`).join("")}</div>`, (sh) => {
+      sh.querySelector("#wl").addEventListener("click", async (e) => {
+        const b = e.target.closest(".chip"); if (!b) return;
+        await sb.from("worries").update({ look_at: b.dataset.v || null }).eq("id", w.id);
+        closeSheet(); await reloadNow("worries"); render(); toast("Oké. Tot dan mag het rusten.");
       });
     });
   }
@@ -795,7 +1108,7 @@
     const span = document.createElement("span"); span.textContent = msg; el.appendChild(span);
     if (actionLabel) { const b = document.createElement("button"); b.textContent = actionLabel; b.onclick = () => { el.remove(); action(); }; el.appendChild(b); }
     document.body.appendChild(el);
-    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.remove(), actionLabel ? 6000 : 3200);
+    clearTimeout(toastTimer); toastTimer = setTimeout(() => el.remove(), actionLabel ? 6000 : 3600);
   }
 
   // ── Klikken & formulieren ──────────────────────────────────────
@@ -809,9 +1122,17 @@
     switch (act) {
       case "dump": return openDump();
       case "settings": return openSettings();
+      case "evening": return openEvening();
       case "breathe": return startBreathing();
       case "plan-rest": return openPlanRest();
       case "new-event": return openEvent();
+      case "mini-skip": store.set("mini-skip", todayStr()); return render();
+      case "next-suggest": S.suggestSkip++; return render();
+      case "accept-suggest": {
+        const list = suggestions(); const s = list[S.suggestSkip % list.length]; if (!s) return;
+        if (await saveMoment(null, `${s.act.ico} ${s.act.t}`, s.day, s.time, s.dur)) { render(); toast("Genoteerd. Dit moment is van jou. 🌿"); }
+        return;
+      }
       case "agenda-retry": S.agendaState = "loading"; render(); return loadAgenda();
       case "toggle-done": S.showDone = !S.showDone; return render();
       case "edit-task": return openTask(S.tasks.find((x) => x.id === id));
@@ -820,7 +1141,11 @@
         const done = !t.done_at;
         t.done_at = done ? new Date().toISOString() : null; t.done_by = done ? S.user.id : null; render();
         await sb.from("tasks").update({ done_at: t.done_at, done_by: t.done_by }).eq("id", id);
-        if (done) toast("Afgevinkt. Weer iets minder in je hoofd.");
+        if (done) {
+          const left = openTasks().filter((x) => dueToday(x) && isMine(x)).length;
+          if (left === 0 && !miniDoneToday()) toast("Alles van vandaag is af. Tijd voor een minimoment? 🌿", "Ja", () => { const m = miniOfDay(); m.breathe ? startBreathing() : startMini(m); });
+          else toast("Afgevinkt. Weer iets minder in je hoofd.");
+        }
         return;
       }
       case "take": {
@@ -844,49 +1169,70 @@
         const names = x.text.split(/[,;\n]/).map((s) => s.trim()).filter(Boolean);
         await sb.from("shopping_items").insert(names.map((name) => ({ name, section: guessSection(name) })));
         await sb.from("inbox_items").delete().eq("id", id);
-        await Promise.all([reloaders.inbox_items(), reloaders.shopping_items()]); render();
+        await Promise.all([reloadNow("inbox_items"), reloadNow("shopping_items")]); render();
         return toast(names.length > 1 ? `${names.length} boodschappen toegevoegd.` : "Op de boodschappenlijst.");
       }
       case "sort-event": { const x = S.inbox.find((y) => y.id === id); return openEvent({ title: x.text || "" }, x); }
+      case "sort-worry": {
+        const x = S.inbox.find((y) => y.id === id); if (!x.text) return;
+        await sb.from("worries").insert({ text: x.text });
+        await sb.from("inbox_items").delete().eq("id", id);
+        await Promise.all([reloadNow("inbox_items"), reloadNow("worries")]); render();
+        return toast("Geparkeerd in je piekerparking. Alleen jij ziet het.");
+      }
       case "sort-drop": {
         const x = S.inbox.find((y) => y.id === id);
         S.inbox = S.inbox.filter((y) => y.id !== id); render();
         await sb.from("inbox_items").delete().eq("id", id);
         return toast("Losgelaten.", "Ongedaan maken", async () => {
-          await sb.from("inbox_items").insert({ text: x.text, photo_path: x.photo_path }); await reloaders.inbox_items(); render();
+          await sb.from("inbox_items").insert({ text: x.text, photo_path: x.photo_path }); await reloadNow("inbox_items"); render();
         });
       }
       case "view-photo": { const p = el.dataset.photo; return openSheet(`<img class="photo-big" data-photo="${esc(p)}" alt="foto"><button class="btn ghost full" style="margin-top:12px" id="ph-close">Sluiten</button>`, (sh) => sh.querySelector("#ph-close").addEventListener("click", closeSheet)); }
       case "rest-done": {
         await sb.from("rest_moments").update({ done_at: new Date().toISOString() }).eq("id", id);
-        await reloaders.rest_moments(); render(); return toast("Fijn dat je dit voor jezelf deed. 🌿");
+        await reloadNow("rest_moments"); render(); return toast("Fijn dat je dit voor jezelf deed. 🌿");
       }
       case "rest-edit": return openPlanRest(S.rest.find((r) => r.id === id));
       case "rest-skip": {
         await sb.from("rest_moments").delete().eq("id", id);
-        await reloaders.rest_moments(); render(); return toast("Geen probleem. Volgende week een nieuwe kans.");
+        await reloadNow("rest_moments"); S.suggestSkip++; render(); return toast("Geen probleem. Er komt een nieuwe kans.");
       }
+      case "worry-done": {
+        await sb.from("worries").update({ resolved_at: new Date().toISOString() }).eq("id", id);
+        await reloadNow("worries"); render(); return toast("Losgelaten. 🌿");
+      }
+      case "worry-task": { const w = S.worries.find((x) => x.id === id); return openTask({ title: w.text }, null, w); }
+      case "worry-later": return openWorryLater(S.worries.find((x) => x.id === id));
     }
   });
 
-  // Klikken binnen de nudges op Vandaag die buiten root vallen? (niet nodig) — formulieren:
   root.addEventListener("submit", async (e) => {
     const form = e.target.closest("form[data-form]"); if (!form) return;
     e.preventDefault();
+    const input = form.querySelector("input");
     if (form.dataset.form === "quick-task") {
-      const input = form.querySelector("input"); const title = input.value.trim(); if (!title) return;
+      const title = input.value.trim(); if (!title) return;
       input.value = "";
-      const assignee = S.takenFilter === "mij" ? S.user.id : S.takenFilter.startsWith("u:") ? S.takenFilter.slice(2) : null;
-      await sb.from("tasks").insert({ title, assignee });
-      await reloaders.tasks(); render();
+      const f = S.takenFilter;
+      const row = { title, assignee: f === "mij" ? S.user.id : f.startsWith("u:") ? f.slice(2) : null, together: f === "samen" };
+      await sb.from("tasks").insert(row);
+      await reloadNow("tasks"); render();
       root.querySelector('form[data-form="quick-task"] input')?.focus();
     }
     if (form.dataset.form === "quick-shop") {
-      const input = form.querySelector("input"); const names = input.value.split(/[,;]/).map((s) => s.trim()).filter(Boolean); if (!names.length) return;
+      const names = input.value.split(/[,;]/).map((s) => s.trim()).filter(Boolean); if (!names.length) return;
       input.value = "";
       await sb.from("shopping_items").insert(names.map((name) => ({ name, section: guessSection(name) })));
-      await reloaders.shopping_items(); render();
+      await reloadNow("shopping_items"); render();
       root.querySelector('form[data-form="quick-shop"] input')?.focus();
+    }
+    if (form.dataset.form === "quick-worry") {
+      const text = input.value.trim(); if (!text) return;
+      input.value = "";
+      await sb.from("worries").insert({ text });
+      await reloadNow("worries"); render();
+      toast("Geparkeerd. Je mag het even loslaten.");
     }
   });
 
