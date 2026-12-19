@@ -192,9 +192,9 @@
   // ── Routering & render ─────────────────────────────────────────
   function route() {
     const v = (location.hash || "#vandaag").slice(1);
-    if (v === "avond") {
+    if (v === "avond" || v === "dump") {
       history.replaceState(null, "", location.pathname + "#vandaag");
-      S.view = "vandaag"; render(); openEvening(); return;
+      S.view = "vandaag"; render(); v === "avond" ? openEvening() : openDump(); return;
     }
     S.view = ["vandaag", "bakje", "taken", "rust"].includes(v) ? v : "vandaag";
     render();
