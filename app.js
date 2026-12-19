@@ -71,6 +71,12 @@
     logo: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M4 18c2.5-1.6 5.2-2.4 8-2.4s5.5.8 8 2.4"/><path d="M7 14.5c1.5-.9 3.2-1.3 5-1.3s3.5.4 5 1.3"/><circle cx="12" cy="7.5" r="2.8"/></svg>',
   };
 
+  // Echte app-installatie (Android/Chromebook): dan krijgen meldingen het Rustpunt-blaadje
+  let installEvt = null;
+  window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installEvt = e; });
+  window.addEventListener("appinstalled", () => { installEvt = null; toast("Rustpunt is geïnstalleerd. 🌿"); });
+  const isAndroid = () => /Android/i.test(navigator.userAgent);
+
   // ── Opstart ────────────────────────────────────────────────────
   async function init() {
     if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js").catch(() => { /* geen meldingen mogelijk */ });
@@ -1024,6 +1030,9 @@
     }
     openSheet(`<h3>Instellingen</h3>
       <label class="lbl">Meldingen op je gsm</label>${pushHtml}
+      ${!isStandalone() && (installEvt || isAndroid()) ? `<div class="nudge lav" style="margin-top:12px"><div class="txt small"><b>Tip:</b> installeer Rustpunt als echte app. Dan krijgen je meldingen het Rustpunt-blaadje en de naam Rustpunt, in plaats van het internet-icoontje.
+        ${installEvt ? "" : "<br>Open Rustpunt in Chrome → menu ⋮ → <i>App installeren</i>. Verwijder daarna de oude snelkoppeling op je startscherm."}</div>
+        ${installEvt ? `<button class="btn small" id="s-install">Installeer</button>` : ""}</div>` : ""}
       <label class="lbl" for="s-name">Jouw naam</label>
       <div class="quick-add"><input class="input" id="s-name" value="${esc(S.me.display_name)}"><button class="btn" id="s-name-save">Bewaar</button></div>
       <label class="lbl">Gezinscode</label>
@@ -1031,12 +1040,13 @@
       <p class="small muted" style="margin:4px 0 0">Wie deze code heeft én een account maakt, ziet jullie gezinsgegevens. Deel ze dus enkel met je partner.</p>
       <label class="lbl">Gezinsagenda</label><p style="margin:0">${agendaTxt}</p>
       <label class="lbl">Op je startscherm zetten</label>
-      <p class="small" style="margin:0"><b>Android (Chrome):</b> menu ⋮ → <i>Toevoegen aan startscherm</i>.<br><b>iPhone (Safari):</b> deelknop → <i>Zet op beginscherm</i>.<br><b>Chromebook:</b> in de adresbalk op het installeer-icoontje klikken.</p>
+      <p class="small" style="margin:0"><b>Android (Chrome):</b> menu ⋮ → <i>App installeren</i>.<br><b>iPhone (Safari):</b> deelknop → <i>Zet op beginscherm</i>.<br><b>Chromebook:</b> in de adresbalk op het installeer-icoontje klikken.</p>
       <label class="lbl">Gezin</label>
       <p class="small" style="margin:0">${S.members.map((m) => `<span class="who" style="margin-right:12px"><span class="dot" style="background:${esc(m.color)}"></span>${esc(m.display_name)}</span>`).join("")}</p>
       <button class="btn ghost full" id="s-out" style="margin-top:20px">Uitloggen</button>`, (sh) => {
       const msg = (t, ok) => { const m = sh.querySelector("#n-msg"); if (m) { m.textContent = t; m.className = "small " + (ok ? "muted" : "err"); } };
       const times = () => ({ notify_morning: sh.querySelector("#n-morning").value || null, notify_evening: sh.querySelector("#n-evening").value || null });
+      sh.querySelector("#s-install")?.addEventListener("click", async () => { if (!installEvt) return; installEvt.prompt(); await installEvt.userChoice.catch(() => {}); installEvt = null; closeSheet(); });
       sh.querySelector("#n-on")?.addEventListener("click", async (e) => {
         e.target.disabled = true; msg("Even geduld…", true);
         try {

@@ -104,7 +104,7 @@ Deno.serve(async (req) => {
     const jwt = (req.headers.get("Authorization") || "").replace("Bearer ", "");
     const { data: { user } } = await admin.auth.getUser(jwt);
     if (!user) return json({ error: "niet_ingelogd" }, 401);
-    const sent = await sendTo(user.id, { title: "Rustpunt 🌿", body: "Het werkt! Zo krijg je je zachte herinneringen.", url: APP_URL });
+    const sent = await sendTo(user.id, { title: "🌿 Rustpunt · testmelding", body: "Het werkt! Zo zien je herinneringen eruit.", url: APP_URL, tag: "test", actions: [{ action: "open", title: "Open Rustpunt", url: APP_URL }] });
     return json({ sent });
   }
 
@@ -136,15 +136,17 @@ Deno.serve(async (req) => {
         if (evs.length) parts.push(evs.slice(0, 3).map((e) => (e.time ? `${e.time} ${e.title}` : e.title)).join(" · "));
         if (mine.length) parts.push(mine.length === 1 ? `1 taak: ${mine[0].title}` : `${mine.length} taken voor vandaag`);
         parts.push(`minimoment: ${miniOfDay(day)}`);
-        payload = { title: `Goeiemorgen ${first} 🌿`, body: parts.join("\n"), url: APP_URL + "#vandaag", tag: "ochtend" };
+        payload = { title: `☀️ Rustpunt · goeiemorgen ${first}`, body: parts.join("\n"), url: APP_URL + "#vandaag", tag: "ochtend",
+          actions: [{ action: "open", title: "Bekijk mijn dag", url: APP_URL + "#vandaag" }] };
       } else {
         const tomorrow = addDays(day, 1);
         const evs = agendaOn ? await agenda(tomorrow) : [];
         const { count } = await admin.from("inbox_items").select("id", { count: "exact", head: true }).eq("household_id", m.household_id);
-        const parts: string[] = ["Tijd voor je avondafsluiting: 3 minuutjes, dan mag je hoofd uit."];
+        const parts: string[] = ["3 minuutjes: alles uit je hoofd, dan mag het uit."];
         if (evs.length) parts.push("Morgen: " + evs.slice(0, 2).map((e) => (e.time ? `${e.time} ${e.title}` : e.title)).join(" · "));
         if (count) parts.push(`${count} ${count === 1 ? "briefje" : "briefjes"} in je bakje`);
-        payload = { title: "Rustig afsluiten 🌙", body: parts.join("\n"), url: APP_URL + "#avond", tag: "avond" };
+        payload = { title: "🌙 Rustpunt · dag afsluiten", body: parts.join("\n"), url: APP_URL + "#avond", tag: "avond",
+          actions: [{ action: "avond", title: "Start (3 min)", url: APP_URL + "#avond" }, { action: "later", title: "Niet vandaag", url: null }] };
       }
 
       const sent = await sendTo(m.user_id, payload);
