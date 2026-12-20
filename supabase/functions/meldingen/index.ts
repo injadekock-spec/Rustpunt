@@ -13,6 +13,71 @@ const TZ = "Europe/Brussels";
 const APP_URL = "https://injadekock-spec.github.io/Rustpunt/";
 const MINIS = ["😮‍💨 diepe zucht", "🌬️ rustig ademen", "🟦 vierkant ademen", "🎈 ballon blazen", "👀 5-4-3-2-1", "🙆‍♀️ schouders los", "🤍 hand op je hart", "🌧️ rustgeluid", "✨ één goed ding"];
 
+// Dezelfde lijst als spreuken.js in de app
+const SPREUKEN = [
+  "Je hoeft niet alles te doen. Je doet al zoveel.",
+  "Een rommelig huis is een huis waar geleefd wordt.",
+  "Goed genoeg is écht goed genoeg.",
+  "Ook een mama mag even zitten.",
+  "Je kinderen hebben geen perfecte mama nodig. Ze hebben jou nodig.",
+  "Wat vandaag niet lukt, mag morgen.",
+  "Je bent geen to-dolijst. Je bent een mens.",
+  "Een knuffel telt meer dan een propere keuken.",
+  "Rust nemen is geen luiheid. Het is onderhoud.",
+  "Je doet het beter dan je denkt.",
+  "Elke dag opnieuw beginnen is ook een talent.",
+  "Zachtheid voor jezelf is geen luxe.",
+  "Je mag hulp vragen. Dat is sterk, niet zwak.",
+  "Vandaag is één dag. Niet heel je leven.",
+  "Ademhalen. Het komt goed.",
+  "Je bent precies de mama die je kinderen kennen en graag zien.",
+  "Niet alles moet af om gelukkig te zijn.",
+  "Kleine momenten zijn ook momenten.",
+  "Je mag nee zeggen, ook tegen jezelf.",
+  "Wat je geeft, zien ze. Ook als ze het niet zeggen.",
+  "Een slechte dag maakt je geen slechte mama.",
+  "Lachen om de chaos is ook een oplossing.",
+  "Je mag trots zijn op wat je vandaag al gedaan hebt.",
+  "Een pauze is ook productief.",
+  "Je hoofd mag leeg. Het staat in het bakje.",
+  "Jij telt ook mee.",
+  "Kinderen onthouden niet hoe proper het was, wel hoe warm.",
+  "Vergeet niet: jij bent ook iemands kind.",
+  "Moe zijn betekent dat je hard je best doet.",
+  "Je bent genoeg, ook zonder extra's.",
+  "Laat de was even de was.",
+  "Samen is lichter dan alleen.",
+  "Een kopje thee in stilte is ook zelfzorg.",
+  "Fouten maken hoort erbij. Sorry zeggen ook.",
+  "Je hoeft het niet alleen te dragen.",
+  "Elke avond is een nieuw begin voor morgen.",
+  "Wees vandaag even je eigen beste vriendin.",
+  "Ze hebben geluk met jou.",
+  "Je mag tevreden zijn met minder.",
+  "Een warme maaltijd is genoeg. Het hoeft niet speciaal.",
+  "Je bent geen machine. Je mag opladen.",
+  "Wat jij kleine dingen noemt, zijn hun grote herinneringen.",
+  "Er is geen wedstrijd. Niemand houdt de punten bij.",
+  "Vandaag mag het gewoon een gewone dag zijn.",
+  "Je doet het met liefde. Dat is wat telt.",
+  "Ook op chaotische dagen ben je een thuis.",
+  "Laat los wat niet van jou is.",
+  "Vijf minuten voor jezelf zijn geen gestolen minuten.",
+  "Het is oké om het even niet te weten.",
+  "Je verdient dezelfde zorg die jij aan anderen geeft.",
+  "Elk ‘ik zie je graag’ blijft hangen.",
+  "Je mag de lat vandaag wat lager leggen.",
+  "Je bent sterker dan deze week.",
+  "Geduld met de kinderen begint met geduld met jezelf.",
+  "Een gedeelde lach maakt de dag goed.",
+  "Het hoeft niet Instagram-waardig te zijn.",
+  "Je hoeft niet overal tegelijk te zijn.",
+  "Morgen ben je weer wat uitgeruster. Vandaag mag zwaar zijn.",
+  "Jij maakt van gewone dagen iets bijzonders.",
+  "Vertrouw erop: je kent je kinderen het best.",
+];
+function spreukOfDay(s: string) { const [y, m, d] = s.split("-").map(Number); const doy = Math.floor((Date.UTC(y, m - 1, d) - Date.UTC(y, 0, 0)) / 86400000); return SPREUKEN[(doy + y) % SPREUKEN.length]; }
+
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-cron-secret",
@@ -166,6 +231,7 @@ Deno.serve(async (req) => {
           if (!chk) { parts.push("🗓️ even de opvangcheck voor de komende 2 weken?"); url = APP_URL + "#check"; }
         }
         parts.push(`minimoment: ${miniOfDay(day)}`);
+        parts.push(`💛 ${spreukOfDay(day)}`);
         payload = { title: `☀️ Rustpunt · goeiemorgen ${first}`, body: parts.join("\n"), url, tag: "ochtend",
           actions: [{ action: "open", title: "Bekijk mijn dag", url }] };
       } else {

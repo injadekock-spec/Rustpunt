@@ -246,3 +246,5 @@ details.steps li { margin: 6px 0; }
 .chk-head { display: flex; align-items: center; justify-content: space-between; }
 .chk-head b { font-weight: 800; }
 .seg button { font-size: .9rem; padding: 8px 4px; }
+
+.spreuk { margin: 2px 2px 10px; padding: 10px 14px; background: var(--clay-soft); border-radius: 14px; font-weight: 650; color: #6e4a36; font-size: .98rem; }

@@ -294,6 +294,12 @@
     { key: "thee", ico: "🍵", t: "Thee in stilte", d: "5 min · zonder scherm", kind: "timer", min: 5, msg: "Warm kopje, telefoon weg. Gewoon zijn." },
   ];
   const DAILY = MINIS.filter((m) => m.daily);
+  const SPREUKEN = window.RUSTPUNT_SPREUKEN || [];
+  function spreukOfDay(s = todayStr()) {
+    if (!SPREUKEN.length) return "";
+    const d = parseYmd(s); const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
+    return SPREUKEN[(doy + d.getFullYear()) % SPREUKEN.length];
+  }
   function miniOfDay(s = todayStr()) {
     const d = parseYmd(s); const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
     return DAILY[doy % DAILY.length];
@@ -330,7 +336,9 @@
     if (pushSupported() && !S.me.notify_enabled && store.get("push-nudge") !== "nee") nudges += nudge("Wil je 's ochtends een seintje op je gsm met je dag?", "Aanzetten", "settings", "lav");
 
     const evening = h >= 19 && !S.notes.some((n) => n.day === t);
+    const spreuk = spreukOfDay();
     return `${top(`${greet}, ${esc(firstName(S.me))}`, dateLine)}
+      ${spreuk ? `<p class="spreuk">💛 ${esc(spreuk)}</p>` : ""}
       ${nudges}
       ${evening ? `<button class="btn full lav" data-act="evening" style="margin:8px 0">${ICON.moon.replace("<svg", '<svg width="18" height="18" style="vertical-align:-3px;margin-right:6px"')}Dag afsluiten (3 minuten)</button>` : ""}
       ${agendaCard()}
@@ -1147,6 +1155,7 @@
     const li = (txt) => `<li style="margin:6px 0">${txt}</li>`;
     openSheet(`<h3>Vandaag niet vergeten</h3>
       <p class="small muted" style="margin:0 0 6px">${new Intl.DateTimeFormat("nl-BE", { weekday: "long", day: "numeric", month: "long" }).format(new Date())}</p>
+      ${spreukOfDay() ? `<p class="spreuk">💛 ${esc(spreukOfDay())}</p>` : ""}
       ${evs.length ? `<div class="day-label">Afspraken</div><ul style="padding-left:18px;margin:4px 0">${evs.map((e) => li(`<b>${e.allDay ? "hele dag" : fmtTime(new Date(e.start))}</b> ${esc(e.title)}`)).join("")}</ul>` : ""}
       ${mine.length ? `<div class="day-label">Te doen</div><ul style="padding-left:18px;margin:4px 0">${mine.map((x) => li(`${esc(x.title)}${x.together ? " <span class='muted small'>(samen)</span>" : ""}${isLate(x) ? " <span class='badge late'>over datum</span>" : ""}`)).join("")}</ul>` : ""}
       ${endingSoon.length ? `<div class="day-label">Nog deze week</div><ul style="padding-left:18px;margin:4px 0">${endingSoon.map((x) => li(esc(x.title))).join("")}</ul>` : ""}
