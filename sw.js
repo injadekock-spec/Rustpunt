@@ -5,25 +5,18 @@ self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("push", (e) => {
   let d = {};
   try { d = e.data ? e.data.json() : {}; } catch (_) { d = { title: "Rustpunt", body: e.data ? e.data.text() : "" }; }
-  const scope = self.registration.scope;
   e.waitUntil(self.registration.showNotification(d.title || "Rustpunt", {
     body: d.body || "",
-    icon: scope + "icon-192.png",
-    badge: scope + "badge-96.png",          // klein wit blaadje in de statusbalk
+    icon: "icon-192.png",
+    badge: "icon-192.png",
     tag: d.tag || "rustpunt",
-    renotify: true,
-    vibrate: [120, 80, 120],
-    actions: (d.actions || []).slice(0, 2).map((a) => ({ action: a.action, title: a.title })),
-    data: { url: d.url || scope, actions: d.actions || [] },
+    data: { url: d.url || self.registration.scope },
   }));
 });
 
 self.addEventListener("notificationclick", (e) => {
   e.notification.close();
-  const data = e.notification.data || {};
-  const act = (data.actions || []).find((a) => a.action === e.action);
-  if (act && act.url === null) return;          // bv. "Niet vandaag": gewoon sluiten
-  const url = (act && act.url) || data.url || self.registration.scope;
+  const url = (e.notification.data && e.notification.data.url) || self.registration.scope;
   e.waitUntil((async () => {
     const list = await self.clients.matchAll({ type: "window", includeUncontrolled: true });
     for (const c of list) {
