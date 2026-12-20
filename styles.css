@@ -140,7 +140,7 @@ label.lbl { display: block; font-weight: 700; font-size: .9rem; margin: 14px 0 6
 @keyframes pulse { 50% { opacity: .7; } }
 
 /* ── Toast ───────────────────────────── */
-.toast { position: fixed; left: 50%; bottom: calc(var(--nav-h) + 24px); transform: translateX(-50%); background: var(--text); color: #fff; padding: 10px 18px; border-radius: 999px; z-index: 60; font-size: .92rem; box-shadow: var(--shadow); display: flex; gap: 12px; align-items: center; max-width: 92vw; }
+.toast { position: fixed; left: 50%; bottom: calc(var(--nav-h) + 24px); transform: translateX(-50%); background: var(--text); color: #fff; padding: 10px 18px; border-radius: 999px; z-index: 60; font-size: .92rem; box-shadow: var(--shadow); display: flex; gap: 12px; align-items: center; width: max-content; max-width: 92vw; border-radius: 18px; }
 .toast button { background: transparent; border: 0; color: #cfe2d3; font-weight: 800; }
 
 /* ── Rustmomenten ────────────────────── */
@@ -199,3 +199,50 @@ hr.soft { border: 0; border-top: 1px dashed rgba(93, 90, 138, .25); margin: 14px
 .calm-dots span.on { background: var(--sage-dark); }
 .breath.pulse { animation: pulseCalm 8s ease-in-out infinite; }
 @keyframes pulseCalm { 0%,100% { transform: scale(.6); } 50% { transform: scale(.85); } }
+
+/* ── Week: eten & opvang ─────────────── */
+.week-nav { display: flex; align-items: center; justify-content: space-between; margin: 14px 0 4px; }
+.week-nav b { font-size: 1.05rem; }
+.week-nav .icon-btn { font-size: 1.6rem; color: var(--sage-dark); }
+.day-card { padding: 12px 14px; }
+.day-card.today { border: 2px solid var(--sage); }
+.day-card.past { opacity: .6; box-shadow: none; background: transparent; border: 1px dashed var(--line); }
+.day-head { display: flex; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+.day-head b { font-size: 1rem; text-transform: capitalize; }
+.day-evs { margin-top: 2px; }
+.badge.busy { background: var(--clay-soft); color: #8a5a3e; border: 0; cursor: pointer; }
+.badge.st-warn { background: var(--warn-soft); color: var(--warn); }
+.badge.st-wait { background: var(--lav-soft); color: #5d5a8a; }
+.badge.st-ok { background: var(--sage-soft); color: var(--sage-dark); }
+.meal-line, .care-line { display: flex; align-items: center; gap: 8px; width: 100%; text-align: left; background: var(--surface-2); border: 0; border-radius: 12px; padding: 9px 12px; margin-top: 8px; min-height: 44px; }
+.meal-line .mt, .care-line .ct { flex: 1; min-width: 0; font-weight: 700; }
+.care-line .ct { font-weight: 500; }
+.care-line { background: var(--lav-soft); }
+.meal-line.empty-meal .mt { font-weight: 600; color: var(--muted); }
+.meal-line .ico, .care-line .ico { font-size: 1.1rem; }
+.sugg { display: grid; gap: 6px; margin-top: 8px; }
+.sugg-btn { display: flex; justify-content: space-between; align-items: center; gap: 8px; text-align: left; border: 1.5px dashed var(--line); background: var(--surface); border-radius: 12px; padding: 8px 12px; min-height: 42px; }
+.sugg-btn span { font-weight: 650; }
+.sugg-btn small { color: var(--muted); white-space: nowrap; }
+.sugg-btn:hover { border-color: var(--sage); border-style: solid; }
+.sugg-tools { display: flex; gap: 14px; }
+.pick-list { display: grid; gap: 8px; margin-top: 8px; }
+.pick-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; text-align: left; border: 1.5px solid var(--line); background: var(--surface); border-radius: 14px; padding: 10px 14px; }
+.pick-card .t { font-weight: 750; }
+.pick-card:hover { border-color: var(--sage); }
+.ing-list { border-top: 1px solid var(--line); }
+.ing-row { display: flex; align-items: center; gap: 10px; padding: 8px 2px; border-bottom: 1px solid var(--line); cursor: pointer; }
+.ing-row input { width: 22px; height: 22px; accent-color: var(--sage); flex: none; }
+.ing-row .n { flex: 1; }
+.ing-row .q { color: var(--muted); font-size: .88rem; white-space: nowrap; }
+details.steps { margin-top: 14px; }
+details.steps summary { font-weight: 700; cursor: pointer; padding: 6px 0; }
+details.steps ol { margin: 6px 0 0; padding-left: 20px; }
+details.steps li { margin: 6px 0; }
+.wait-row { margin-top: 6px; }
+.wait-row .care-line { margin-top: 2px; }
+.chk-day { border-top: 1px solid var(--line); padding: 8px 0; }
+.chk-day.weekend { background: linear-gradient(90deg, var(--surface-2), transparent); border-radius: 8px; padding-left: 6px; }
+.chk-head { display: flex; align-items: center; justify-content: space-between; }
+.chk-head b { font-weight: 800; }
+.seg button { font-size: .9rem; padding: 8px 4px; }

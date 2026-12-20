@@ -25,3 +25,10 @@ Gedeeld tussen ouders, rustig vormgegeven, werkt op gsm en Chromebook.
 - `supabase/migrations/` – databaseschema en beveiliging.
 - `supabase/functions/agenda/` – agenda-tussenstap (enkel lezen).
 - `supabase/functions/meldingen/` – pushmeldingen; geheime sleutels staan in de tabel `app_secrets` (enkel leesbaar voor de server), niet in deze code.
+
+## Week: eten en opvang (v3)
+- **Week**-tabblad: per dag het avondeten en de opvang, in blokken van 7 dagen vanaf vandaag.
+- **Eten**: 3 voorstellen per dag uit de vaste gerechtenlijst (`recipes.js`) en eigen gerechten. Op een drukke avond (zelf aangeduid, of een afspraak tussen 16u30 en 19u in de gezinsagenda) enkel snelle gerechten of dingen die je op voorhand maakt. Ingrediënten kies je zelf voor de boodschappenlijst. "Zet in de gezinsagenda" opent Google Agenda ingevuld; jij tikt op Opslaan.
+- **Opvang**: per moment welke kinderen, wat, uren, uitleg en wie je vraagt. Rustpunt zet het WhatsApp-bericht klaar; jij verstuurt het, en de app volgt op tot het bevestigd is.
+- **Opvangcheck**: op zondag de komende 2 weken overlopen. Ook in de ochtendmelding.
+- Bakje, Taken en Boodschappen staan samen onder **Lijsten**.

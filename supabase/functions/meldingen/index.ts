@@ -119,6 +119,23 @@ Deno.serve(async (req) => {
   const agenda = (d: string) => { if (!agendaCache.has(d)) agendaCache.set(d, eventsFor(d).catch(() => [])); return agendaCache.get(d)!; };
   const results: string[] = [];
 
+  // Opvang op een dag, en of iemand al te lang niet antwoordde
+  async function careInfo(householdId: string, d: string) {
+    const [{ data: needs }, { data: helpers }, { data: kids }] = await Promise.all([
+      admin.from("care_needs").select("day, start_time, kid_ids, kind, status, asked_at, helper_id").eq("household_id", householdId).gte("day", day),
+      admin.from("helpers").select("id, name").eq("household_id", householdId),
+      admin.from("kids").select("id, name").eq("household_id", householdId),
+    ]);
+    const hName = (id: string) => (helpers || []).find((h: any) => h.id === id)?.name || "opvang";
+    const kNames = (ids: string[]) => (ids || []).map((id) => (kids || []).find((k: any) => k.id === id)?.name).filter(Boolean).join(" en ");
+    const verb: Record<string, string> = { oppassen: "past op", halen: "haalt", brengen: "brengt", "halen-brengen": "haalt en brengt" };
+    const today = (needs || []).filter((c: any) => c.day === d).map((c: any) =>
+      `${hName(c.helper_id)} ${verb[c.kind] || "past op"} ${kNames(c.kid_ids)}${c.start_time ? " " + String(c.start_time).slice(0, 5) : ""}${c.status === "bevestigd" ? "" : " (nog niet bevestigd)"}`);
+    const late = (needs || []).filter((c: any) => c.status === "gevraagd" && c.asked_at && Date.now() - new Date(c.asked_at).getTime() > 20 * 3600000);
+    const noAnswer = late.length ? `nog geen antwoord van ${hName(late[0].helper_id)}` : "";
+    return { today, noAnswer };
+  }
+
   for (const m of members || []) {
     for (const kind of ["ochtend", "avond"] as const) {
       const t = toMin(kind === "ochtend" ? m.notify_morning : m.notify_evening);
@@ -135,15 +152,30 @@ Deno.serve(async (req) => {
         const parts: string[] = [];
         if (evs.length) parts.push(evs.slice(0, 3).map((e) => (e.time ? `${e.time} ${e.title}` : e.title)).join(" · "));
         if (mine.length) parts.push(mine.length === 1 ? `1 taak: ${mine[0].title}` : `${mine.length} taken voor vandaag`);
+        const { data: meal } = await admin.from("meals").select("title").eq("household_id", m.household_id).eq("day", day).maybeSingle();
+        if (meal?.title) parts.push(`eten: ${meal.title}`);
+        const care = await careInfo(m.household_id, day);
+        if (care.today.length) parts.push("opvang: " + care.today.join(" · "));
+        if (care.noAnswer) parts.push(care.noAnswer);
+        // Zondag (of nog niet gedaan op ma/di): de wekelijkse opvangcheck
+        const wd = new Date(day + "T12:00:00Z").getUTCDay();
+        const checkWeek = wd === 0 ? addDays(day, 1) : addDays(day, -((wd + 6) % 7));
+        let url = APP_URL + "#vandaag";
+        if ([0, 1, 2].includes(wd)) {
+          const { data: chk } = await admin.from("care_checks").select("week").eq("household_id", m.household_id).eq("week", checkWeek).maybeSingle();
+          if (!chk) { parts.push("🗓️ even de opvangcheck voor de komende 2 weken?"); url = APP_URL + "#check"; }
+        }
         parts.push(`minimoment: ${miniOfDay(day)}`);
-        payload = { title: `☀️ Rustpunt · goeiemorgen ${first}`, body: parts.join("\n"), url: APP_URL + "#vandaag", tag: "ochtend",
-          actions: [{ action: "open", title: "Bekijk mijn dag", url: APP_URL + "#vandaag" }] };
+        payload = { title: `☀️ Rustpunt · goeiemorgen ${first}`, body: parts.join("\n"), url, tag: "ochtend",
+          actions: [{ action: "open", title: "Bekijk mijn dag", url }] };
       } else {
         const tomorrow = addDays(day, 1);
         const evs = agendaOn ? await agenda(tomorrow) : [];
         const { count } = await admin.from("inbox_items").select("id", { count: "exact", head: true }).eq("household_id", m.household_id);
         const parts: string[] = ["3 minuutjes: alles uit je hoofd, dan mag het uit."];
         if (evs.length) parts.push("Morgen: " + evs.slice(0, 2).map((e) => (e.time ? `${e.time} ${e.title}` : e.title)).join(" · "));
+        const care = await careInfo(m.household_id, tomorrow);
+        if (care.today.length) parts.push("Morgen opvang: " + care.today.join(" · "));
         if (count) parts.push(`${count} ${count === 1 ? "briefje" : "briefjes"} in je bakje`);
         payload = { title: "🌙 Rustpunt · dag afsluiten", body: parts.join("\n"), url: APP_URL + "#avond", tag: "avond",
           actions: [{ action: "avond", title: "Start (3 min)", url: APP_URL + "#avond" }, { action: "later", title: "Niet vandaag", url: null }] };

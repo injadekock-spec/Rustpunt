@@ -15,8 +15,9 @@
   const S = {
     session: null, user: null, me: null, household: null, members: [],
     tasks: [], inbox: [], shopping: [], rest: [], worries: [], notes: [],
+    recipes: [], meals: [], kids: [], helpers: [], care: [], checks: [],
     agenda: [], agendaState: "loading",
-    view: "vandaag", takenTab: "taken", takenFilter: "alles", showDone: false,
+    view: "vandaag", listTab: "taken", takenFilter: "alles", showDone: false, weekOffset: 0, reroll: {},
     photoUrls: {}, pendingRender: false, channel: null, suggestSkip: 0,
   };
 
@@ -116,8 +117,15 @@
     rest_moments: () => sb.from("rest_moments").select("*").gt("created_at", new Date(Date.now() - 45 * 86400000).toISOString()).order("planned_at"),
     worries: () => sb.from("worries").select("*").is("resolved_at", null).order("created_at"),
     day_notes: () => sb.from("day_notes").select("*").gte("day", addDays(todayStr(), -14)).order("day", { ascending: false }),
+    recipes: () => sb.from("recipes").select("*").order("name"),
+    meals: () => sb.from("meals").select("*").gte("day", addDays(weekStart(), -21 + 7 * Math.min(0, S.weekOffset))).lte("day", addDays(weekStart(), 55 + 7 * Math.max(0, S.weekOffset))).order("day"),
+    kids: () => sb.from("kids").select("*").order("sort"),
+    helpers: () => sb.from("helpers").select("*").order("sort"),
+    care_needs: () => sb.from("care_needs").select("*").gte("day", addDays(todayStr(), -7)).order("day").order("start_time"),
+    care_checks: () => sb.from("care_checks").select("*").gte("week", addDays(weekStart(), -14)),
   };
-  const KEY = { tasks: "tasks", inbox_items: "inbox", shopping_items: "shopping", rest_moments: "rest", worries: "worries", day_notes: "notes" };
+  const KEY = { tasks: "tasks", inbox_items: "inbox", shopping_items: "shopping", rest_moments: "rest", worries: "worries", day_notes: "notes",
+    recipes: "recipes", meals: "meals", kids: "kids", helpers: "helpers", care_needs: "care", care_checks: "checks" };
 
   async function loadAll() {
     const names = Object.keys(Q);
@@ -131,6 +139,7 @@
     names.forEach((n, i) => { S[KEY[n]] = rest[i].data; });
     S.me = S.members.find((x) => x.user_id === S.user.id) || S.me;
   }
+  const ensureMeals = () => reloadNow("meals").catch(() => {});
   async function reloadNow(table) { const { data } = await Q[table](); if (data) S[KEY[table]] = data; }
   async function reloadMembers() { const { data } = await sb.from("members").select("*").order("created_at"); if (data) { S.members = data; S.me = data.find((x) => x.user_id === S.user.id) || S.me; } }
 
@@ -144,7 +153,7 @@
     teardownRealtime();
     const hid = S.household?.id; if (!hid) return;
     S.channel = sb.channel("gezin-" + hid);
-    for (const table of ["tasks", "inbox_items", "shopping_items", "rest_moments"]) {
+    for (const table of ["tasks", "inbox_items", "shopping_items", "rest_moments", "meals", "care_needs", "recipes", "kids", "helpers"]) {
       S.channel.on("postgres_changes", { event: "*", schema: "public", table, filter: `household_id=eq.${hid}` }, () => reload(table));
     }
     S.channel.subscribe();
@@ -196,7 +205,12 @@
       history.replaceState(null, "", location.pathname + "#vandaag");
       S.view = "vandaag"; render(); v === "avond" ? openEvening() : openDump(); return;
     }
-    S.view = ["vandaag", "bakje", "taken", "rust"].includes(v) ? v : "vandaag";
+    if (v === "check") {
+      history.replaceState(null, "", location.pathname + "#week");
+      S.view = "week"; render(); openCheck(); return;
+    }
+    if (["bakje", "taken", "boodschappen"].includes(v)) { S.view = "lijsten"; S.listTab = v; return render(); }
+    S.view = ["vandaag", "week", "lijsten", "rust"].includes(v) ? v : "vandaag";
     render();
   }
   window.addEventListener("hashchange", () => { if (S.me) route(); });
@@ -212,7 +226,7 @@
   function render() {
     if (!S.me) return;
     S.pendingRender = false;
-    const views = { vandaag: viewVandaag, bakje: viewBakje, taken: viewTaken, rust: viewRust };
+    const views = { vandaag: viewVandaag, week: viewWeek, lijsten: viewLijsten, rust: viewRust };
     root.innerHTML = `<main class="app">${views[S.view]()}</main>${nav()}`;
     hydratePhotos(root);
   }
@@ -222,9 +236,9 @@
     const a = (id, label, icon, pill = "") => `<a href="#${id}" class="${S.view === id ? "on" : ""}">${icon}<span>${label}</span>${pill}</a>`;
     return `<nav class="nav"><div class="nav-inner">
       ${a("vandaag", "Vandaag", ICON.sun)}
-      ${a("bakje", "Bakje", ICON.tray, n ? `<span class="pill">${n}</span>` : "")}
+      ${a("week", "Week", ICON.cal)}
       <button class="dump-btn" data-act="dump" aria-label="Hoofd leegmaken">${ICON.plus}</button>
-      ${a("taken", "Taken", ICON.list)}
+      ${a("lijsten", "Lijsten", ICON.list, n ? `<span class="pill">${n}</span>` : "")}
       ${a("rust", "Rust", ICON.leaf)}
     </div></nav>`;
   }
@@ -307,6 +321,12 @@
     if (lateMine.length) nudges += nudge(`${lateMine.length === 1 ? "1 taak is" : `${lateMine.length} taken zijn`} over datum. Even herplannen of doorgeven?`, "Bekijken", "go:taken", "warn");
     const looks = S.worries.filter((w) => w.look_at && w.look_at <= t);
     if (looks.length) nudges += nudge(`Je wou vandaag even kijken naar ${looks.length === 1 ? "iets uit je piekerparking" : `${looks.length} dingen uit je piekerparking`}.`, "Bekijken", "go:rust", "lav");
+    if (checkDue()) nudges += nudge(`${parseYmd(t).getDay() === 0 ? "Het is zondag: " : ""}even de opvangcheck voor de komende 2 weken?`, "Start", "care-check", "lav");
+    const dayAgo = Date.now() - 20 * 3600000;
+    const noAnswer = S.care.filter((c) => c.status === "gevraagd" && c.day >= t && c.asked_at && new Date(c.asked_at).getTime() < dayAgo);
+    if (noAnswer.length) { const c = noAnswer[0]; nudges += nudge(`Nog geen antwoord van ${esc(helperOf(c)?.name || "de opvang")} voor ${dayShort(c.day)}${noAnswer.length > 1 ? ` (en ${noAnswer.length - 1} meer)` : ""}.`, "Bekijk", "go:week"); }
+    const notAsked = S.care.filter((c) => c.status === "open" && c.day >= t && c.day <= addDays(t, 4));
+    if (notAsked.length) nudges += nudge(`Voor ${dayShort(notAsked[0].day)} is nog niemand gevraagd voor de opvang.`, "Regelen", "go:week", "warn");
     if (pushSupported() && !S.me.notify_enabled && store.get("push-nudge") !== "nee") nudges += nudge("Wil je 's ochtends een seintje op je gsm met je dag?", "Aanzetten", "settings", "lav");
 
     const evening = h >= 19 && !S.notes.some((n) => n.day === t);
@@ -314,6 +334,7 @@
       ${nudges}
       ${evening ? `<button class="btn full lav" data-act="evening" style="margin:8px 0">${ICON.moon.replace("<svg", '<svg width="18" height="18" style="vertical-align:-3px;margin-right:6px"')}Dag afsluiten (3 minuten)</button>` : ""}
       ${agendaCard()}
+      ${homeCard()}
       <section class="card"><h2>Vandaag te doen <span class="count">${todayTasks.length || ""}</span></h2>
         ${todayTasks.length ? `<ul class="list">${todayTasks.slice(0, 6).map(taskItem).join("")}</ul>
           ${todayTasks.length > 6 ? `<a class="small" href="#taken">en nog ${todayTasks.length - 6} →</a>` : ""}`
@@ -405,12 +426,12 @@
       <div class="main tap" data-act="edit-task" data-id="${t.id}"><div class="title">${esc(t.title)}</div><div class="meta">${meta.join("")}</div></div></li>`;
   }
 
-  function viewTaken() {
-    const openShop = S.shopping.filter((x) => !x.done).length;
-    const seg = `<div class="seg"><button class="${S.takenTab === "taken" ? "on" : ""}" data-act="tab:taken">Taken</button>
-      <button class="${S.takenTab === "boodschappen" ? "on" : ""}" data-act="tab:boodschappen">Boodschappen${openShop ? ` (${openShop})` : ""}</button></div>`;
-    return top(S.takenTab === "taken" ? "Taken" : "Boodschappen", S.takenTab === "taken" ? "Groot en klein, zichtbaar voor jullie allebei." : "Gegroepeerd per afdeling in de winkel.") + seg +
-      (S.takenTab === "taken" ? tasksBody() : shoppingBody());
+  function viewLijsten() {
+    const tab = S.listTab, n = S.inbox.length;
+    const b = (k, l) => `<button class="${tab === k ? "on" : ""}" data-act="tab:${k}">${l}</button>`;
+    const seg = `<div class="seg">${b("bakje", `Bakje${n ? ` (${n})` : ""}`)}${b("taken", "Taken")}${b("boodschappen", "Boodschappen")}</div>`;
+    const head = { bakje: ["Bakje", "Alles wat uit je hoofd moest. Sorteer wanneer het past."], taken: ["Taken", "Groot en klein, zichtbaar voor jullie allebei."], boodschappen: ["Boodschappen", "Gegroepeerd per afdeling in de winkel."] }[tab];
+    return top(head[0], head[1]) + seg + (tab === "bakje" ? bakjeBody() : tab === "taken" ? tasksBody() : shoppingBody());
   }
 
   function tasksBody() {
@@ -482,9 +503,8 @@
   }
 
   // ── Bakje ──────────────────────────────────────────────────────
-  function viewBakje() {
-    return `${top("Bakje", "Alles wat uit je hoofd moest. Sorteer wanneer het past.")}
-      <button class="btn full" data-act="dump" style="margin:6px 0 4px">${ICON.plus.replace("<svg", '<svg width="18" height="18" style="vertical-align:-3px;margin-right:6px"')}Iets kwijt? Dump het hier</button>
+  function bakjeBody() {
+    return `<button class="btn full" data-act="dump" style="margin:14px 0 4px">${ICON.plus.replace("<svg", '<svg width="18" height="18" style="vertical-align:-3px;margin-right:6px"')}Iets kwijt? Dump het hier</button>
       ${S.inbox.length ? `<section class="card"><ul class="list">${S.inbox.map(inboxItem).join("")}</ul></section>`
         : `<section class="card soft-sage"><p class="empty" style="color:var(--sage-dark)">Je bakje is leeg. Je hoofd hopelijk ook een beetje. 🌿</p></section>`}`;
   }
@@ -549,6 +569,560 @@
         : `<p class="empty small" style="margin-top:8px">Niets geparkeerd.</p>`}</section>`;
   }
 
+  // ── Week: eten en opvang ───────────────────────────────────────
+  const STARTERS = window.RUSTPUNT_RECIPES || [];
+  const SPECIAL = { "x:restjes": "🍲 Restjes", "x:elders": "🏠 Elders eten", "x:afhaal": "🍟 Frituur of afhaal" };
+  const AFD_SECTION = { g: "Groenten & fruit", v: "Vlees, vis & veggie", z: "Zuivel & eieren", b: "Brood & ontbijt", d: "Droge voeding", c: "Droge voeding", p: "Droge voeding", f: "Diepvries", dr: "Dranken", o: "Overige" };
+  const ownRecipe = (r) => ({ key: "o:" + r.id, id: r.id, name: r.name, minutes: r.minutes, make_ahead: r.make_ahead, seasons: r.seasons || "", protein: r.protein || "vl", base: r.base || "an",
+    tip: r.tip, link: r.link, ingredients: Array.isArray(r.ingredients) ? r.ingredients : [], steps: Array.isArray(r.steps) ? r.steps : [], own: true });
+  const allRecipes = () => [...STARTERS, ...S.recipes.map(ownRecipe)];
+  function recipeByKey(k) {
+    if (!k) return null;
+    if (k.startsWith("o:")) { const r = S.recipes.find((x) => "o:" + x.id === k); return r ? ownRecipe(r) : null; }
+    return STARTERS.find((r) => r.key === k) || null;
+  }
+  const mealOn = (day) => S.meals.find((m) => m.day === day);
+  const mealTitle = (m) => (m ? SPECIAL[m.recipe_key] || m.title || recipeByKey(m.recipe_key)?.name || "" : "");
+  const seasonOf = (s) => { const m = parseYmd(s).getMonth(); return m >= 2 && m <= 4 ? "l" : m >= 5 && m <= 7 ? "z" : m >= 8 && m <= 10 ? "h" : "w"; };
+  const dayShort = (s) => { const d = parseYmd(s); return `${DAYS[d.getDay()]} ${d.getDate()} ${MONTHS[d.getMonth()]}`; };
+  const dayLong = (s) => { const d = parseYmd(s); return `${DAYS_LONG[d.getDay()]} ${d.getDate()} ${MONTHS_LONG[d.getMonth()]}`; };
+  const joinAnd = (a) => (a.length <= 1 ? a.join("") : a.slice(0, -1).join(", ") + " en " + a[a.length - 1]);
+  const recipeMeta = (r) => `${r.minutes} min${r.make_ahead ? " · kan op voorhand" : ""}`;
+
+  // Drukke avond: zelf aangeduid, of een afspraak tussen 16u30 en 19u in de gezinsagenda
+  const autoBusy = (day) => S.agendaState === "ok" && busyBetween(day, 16 * 60 + 30, 19 * 60);
+  function isBusy(day) { const m = mealOn(day); return m && m.busy !== null && m.busy !== undefined ? m.busy : autoBusy(day); }
+
+  function seeded(str) {
+    let h = 2166136261;
+    for (const c of str) { h ^= c.charCodeAt(0); h = Math.imul(h, 16777619); }
+    return () => { h ^= h << 13; h ^= h >>> 17; h ^= h << 5; return ((h >>> 0) % 10000) / 10000; };
+  }
+
+  // 3 voorstellen: seizoen, variatie in de week, niet te vaak hetzelfde, snel op drukke avonden
+  function suggestFor(day, n = 3, skip = new Set()) {
+    const ws = weekStart(day);
+    const weekMeals = S.meals.filter((m) => m.day !== day && m.day >= ws && m.day <= addDays(ws, 6)).map((m) => recipeByKey(m.recipe_key)).filter(Boolean);
+    const planned = new Set(weekMeals.map((r) => r.key));
+    const recent = new Set(S.meals.filter((m) => m.day < ws && m.day >= addDays(ws, -14)).map((m) => m.recipe_key));
+    const near = [mealOn(addDays(day, -1)), mealOn(addDays(day, 1))].map((m) => m && recipeByKey(m.recipe_key)).filter(Boolean);
+    const busy = isBusy(day), weekday = parseYmd(day).getDay() % 6 !== 0, season = seasonOf(day);
+    const hasVis = weekMeals.some((r) => r.protein === "vi"), hasVeg = weekMeals.some((r) => r.protein === "ve");
+    const rnd = seeded(day + ":" + (S.reroll[day] || 0));
+    const pool = [];
+    for (const r of allRecipes()) {
+      if (planned.has(r.key) || skip.has(r.key)) continue;
+      if (busy && !(r.minutes <= 25 || r.make_ahead)) continue;
+      let s = 10;
+      if (r.seasons) s += r.seasons.includes(season) ? 2 : -9;
+      if (weekday && !busy && r.minutes > 30) s -= r.make_ahead ? 2 : 4;
+      if (!weekday && r.minutes > 45) s += 1;
+      if (busy && r.minutes <= 25) s += 2;
+      if (busy && r.minutes > 25) s -= 1.5;
+      for (const o of weekMeals) { if (o.base === r.base) s -= 2.5; if (o.protein === r.protein) s -= 1.5; }
+      for (const o of near) { if (o.base === r.base) s -= 2; if (o.protein === r.protein) s -= 1.5; }
+      if (recent.has(r.key)) s -= 4;
+      if (r.protein === "vi" && !hasVis) s += 1.5;
+      if (r.protein === "ve" && !hasVeg) s += 0.8;
+      if (r.own) s += 1;
+      pool.push({ r, s: s + rnd() * 3 });
+    }
+    return pool.sort((a, b) => b.s - a.s).slice(0, n).map((x) => x.r);
+  }
+
+  async function saveMeal(day, patch) {
+    const cur = mealOn(day);
+    const row = { household_id: S.household.id, day, recipe_key: cur?.recipe_key ?? null, title: cur?.title ?? null, busy: cur?.busy ?? null,
+      in_agenda: cur?.in_agenda ?? false, ingredients_done: cur?.ingredients_done ?? false, ...patch, updated_by: S.user.id, updated_at: new Date().toISOString() };
+    const { error } = await sb.from("meals").upsert(row, { onConflict: "household_id,day" });
+    if (error) { toast("Bewaren lukte niet."); return false; }
+    await reloadNow("meals");
+    return true;
+  }
+  async function chooseMeal(day, key) {
+    const prev = mealOn(day);
+    const r = recipeByKey(key);
+    const ok = await saveMeal(day, { recipe_key: key, title: SPECIAL[key] ? SPECIAL[key].replace(/^\S+\s/, "") : r?.name || null, in_agenda: false, ingredients_done: !r || !r.ingredients.length });
+    if (!ok) return false;
+    if (prev?.in_agenda && prev.recipe_key !== key) toast("Het vorige gerecht staat nog in de gezinsagenda. Pas het daar zelf aan.");
+    return true;
+  }
+
+  // Ingrediënten
+  const fmtQty = (i) => {
+    if (i.q === null || i.q === undefined || i.q === "") return "";
+    const q = String(Math.round(Number(i.q) * 100) / 100).replace(".", ",");
+    return i.u && i.u !== "stuk" ? `${q} ${i.u}` : q;
+  };
+  const sectionOf = (i) => i.s || AFD_SECTION[i.a] || guessSection(i.n);
+  const onList = (name) => { const n = name.toLowerCase(); return S.shopping.some((x) => !x.done && x.name.toLowerCase().split(" (")[0] === n); };
+  function aggregate(lists) {
+    const map = new Map();
+    for (const list of lists) for (const i of list) {
+      const k = i.n.toLowerCase() + "|" + (i.u || "");
+      const cur = map.get(k);
+      if (cur) { if (cur.q !== null && i.q !== null && i.q !== undefined) cur.q += Number(i.q); else cur.q = null; }
+      else map.set(k, { n: i.n, u: i.u || "", q: i.q === undefined ? null : i.q, a: i.a, s: i.s });
+    }
+    return [...map.values()];
+  }
+  function ingPicker(list) {
+    if (!list.length) return `<p class="empty small">Geen ingrediënten.</p>`;
+    return `<div class="ing-list">${list.map((i, ix) => {
+      const already = onList(i.n), pantry = i.a === "p";
+      return `<label class="ing-row"><input type="checkbox" data-i="${ix}" ${already || pantry ? "" : "checked"}>
+        <span class="n">${esc(i.n)}${already ? ` <span class="badge">staat al op de lijst</span>` : pantry ? ` <span class="small muted">· voorraadkast</span>` : ""}</span>
+        <span class="q">${esc(fmtQty(i))}</span></label>`;
+    }).join("")}</div>`;
+  }
+  async function addIngredients(sh, list) {
+    const picked = [...sh.querySelectorAll(".ing-row input:checked")].map((c) => list[Number(c.dataset.i)]);
+    if (picked.length) {
+      const { error } = await sb.from("shopping_items").insert(picked.map((i) => ({ name: fmtQty(i) ? `${i.n} (${fmtQty(i)})` : i.n, section: sectionOf(i) })));
+      if (error) { toast("Op de lijst zetten lukte niet."); return -1; }
+      await reloadNow("shopping_items");
+    }
+    return picked.length;
+  }
+
+  // Eten voor één dag: kiezen, of het gekozen gerecht met ingrediënten en agenda
+  function openMeal(day, forcePick) {
+    const m = mealOn(day);
+    const r = m && recipeByKey(m.recipe_key);
+    const busy = isBusy(day);
+    const busyChip = `<div class="chips"><button type="button" class="chip ${busy ? "on" : ""}" id="m-busy">🏃 Drukke avond${m?.busy == null && autoBusy(day) ? " (volgens de agenda)" : ""}</button></div>`;
+
+    if (m?.recipe_key && !forcePick) {
+      const special = !!SPECIAL[m.recipe_key];
+      openSheet(`<h3>${esc(mealTitle(m))}</h3>
+        <p class="small muted" style="margin:0 0 6px">Avondeten · ${dayLong(day)}${r ? " · " + recipeMeta(r) : ""}</p>
+        ${r?.tip ? `<p class="small" style="margin:4px 0">👶 ${esc(r.tip)}</p>` : ""}
+        ${r?.link ? `<p class="small" style="margin:4px 0"><a href="${esc(r.link)}" target="_blank" rel="noopener">Recept openen ↗</a></p>` : ""}
+        ${!special && r ? (m.ingredients_done
+          ? `<p class="small" style="margin:12px 0 0">✓ De ingrediënten zijn bekeken. <button class="link small" id="m-ing-again">Opnieuw kiezen</button></p><div id="m-ing"></div>`
+          : `<label class="lbl">Wat moet er op de boodschappenlijst?</label><p class="small muted" style="margin:0 0 4px">Vink uit wat je al in huis hebt.</p>${ingPicker(r.ingredients)}
+             <button class="btn full" id="m-shop" style="margin-top:10px">Zet op de boodschappenlijst</button>`) : ""}
+        <div class="row" style="margin-top:14px">
+          <button class="btn ${m.in_agenda ? "ghost" : "lav"}" id="m-cal">${m.in_agenda ? "Staat in de agenda ✓" : "Zet in de gezinsagenda"}</button>
+        </div>
+        ${r?.steps?.length ? `<details class="steps"><summary>Bereiding</summary><ol>${r.steps.map((x) => `<li>${esc(x)}</li>`).join("")}</ol></details>` : ""}
+        ${busyChip}
+        <div class="row" style="margin-top:12px"><button class="btn ghost" id="m-change" style="flex:1">Ander gerecht</button><button class="btn ghost" id="m-clear">Wissen</button></div>`, (sh) => {
+        const shopBtn = sh.querySelector("#m-shop");
+        if (shopBtn) shopBtn.addEventListener("click", async () => {
+          shopBtn.disabled = true;
+          const n = await addIngredients(sh, r.ingredients);
+          if (n < 0) { shopBtn.disabled = false; return; }
+          await saveMeal(day, { ingredients_done: true });
+          toast(n ? `${n} ${n === 1 ? "ding" : "dingen"} op de boodschappenlijst.` : "Oké, niets nodig.");
+          openMeal(day); render();
+        });
+        sh.querySelector("#m-ing-again")?.addEventListener("click", async () => { await saveMeal(day, { ingredients_done: false }); openMeal(day); });
+        sh.querySelector("#m-cal").addEventListener("click", async () => {
+          const details = [r?.link || "", r && r.ingredients.length ? "Ingrediënten: " + r.ingredients.map((i) => i.n).join(", ") : ""].filter(Boolean).join("\n\n");
+          window.open(gcalLink({ title: "🍽️ " + mealTitle(m), details, date: day, start: "17:00", end: "17:30" }), "_blank", "noopener");
+          await saveMeal(day, { in_agenda: true });
+          closeSheet(); render();
+          toast("Kies de gezinsagenda en tik zelf op Opslaan.");
+          setTimeout(loadAgenda, 20000);
+        });
+        wireBusy(sh, day, () => openMeal(day));
+        sh.querySelector("#m-change").addEventListener("click", () => openMeal(day, true));
+        sh.querySelector("#m-clear").addEventListener("click", async () => {
+          const prev = { ...m };
+          const { error } = await sb.from("meals").delete().eq("household_id", S.household.id).eq("day", day);
+          if (error) return toast("Wissen lukte niet.");
+          await reloadNow("meals"); closeSheet(); render();
+          toast(prev.in_agenda ? "Gewist. Haal het ook uit de gezinsagenda." : "Gewist.", "Ongedaan maken", async () => {
+            await sb.from("meals").upsert(prev, { onConflict: "household_id,day" }); await reloadNow("meals"); render();
+          });
+        });
+      });
+      return;
+    }
+
+    // Kiezen
+    const shown = new Set();
+    const sugg = suggestFor(day, 3); sugg.forEach((x) => shown.add(x.key));
+    const card = (x) => `<button class="pick-card" data-key="${esc(x.key)}"><span class="t">${esc(x.name)}</span><span class="small muted">${x.minutes} min${busy && x.make_ahead && x.minutes > 25 ? " · maak op voorhand" : ""}${x.own ? " · eigen recept" : ""}</span></button>`;
+    openSheet(`<h3>Eten · ${dayLong(day)}</h3>
+      ${busy ? `<p class="small" style="margin:0 0 6px">Drukke avond: dit zijn snelle gerechten of dingen die je op voorhand maakt.</p>` : `<p class="small muted" style="margin:0 0 6px">Drie voorstellen. Tik er één aan.</p>`}
+      <div id="p-sugg" class="pick-list">${sugg.map(card).join("") || `<p class="empty small">Geen voorstellen meer. Zoek hieronder.</p>`}</div>
+      <button class="link small" id="p-more">🔄 Andere voorstellen</button>
+      ${busyChip}
+      <label class="lbl" for="p-q">Of zoek een gerecht</label>
+      <input class="input" id="p-q" placeholder="Bv. curry, soep, pasta" autocomplete="off">
+      <div id="p-res" class="pick-list"></div>
+      <div class="chips" style="margin-top:12px">${Object.entries(SPECIAL).map(([k, l]) => `<button type="button" class="chip" data-key="${k}">${l}</button>`).join("")}</div>
+      <button class="btn ghost full" id="p-own" style="margin-top:12px">+ Eigen gerecht toevoegen</button>`, (sh) => {
+      const pickFrom = async (e) => {
+        const b = e.target.closest("[data-key]"); if (!b) return;
+        b.disabled = true;
+        if (await chooseMeal(day, b.dataset.key)) { render(); openMeal(day); }
+      };
+      sh.addEventListener("click", (e) => { if (e.target.closest("#p-sugg, #p-res, .chips")) pickFrom(e); });
+      sh.querySelector("#p-more").addEventListener("click", () => {
+        const next = suggestFor(day, 3, shown);
+        if (!next.length) { shown.clear(); return toast("Dat waren alle voorstellen. Opnieuw van voor af aan."); }
+        next.forEach((x) => shown.add(x.key));
+        sh.querySelector("#p-sugg").innerHTML = next.map(card).join("");
+      });
+      sh.querySelector("#p-q").addEventListener("input", (e) => {
+        const q = e.target.value.trim().toLowerCase();
+        sh.querySelector("#p-res").innerHTML = q.length < 2 ? "" : allRecipes().filter((x) => x.name.toLowerCase().includes(q) || x.ingredients.some((i) => i.n.toLowerCase().includes(q))).slice(0, 12).map(card).join("") || `<p class="empty small">Niets gevonden. Voeg het toe als eigen gerecht.</p>`;
+      });
+      wireBusy(sh, day, () => openMeal(day, true));
+      sh.querySelector("#p-own").addEventListener("click", () => openRecipeForm(day));
+    });
+  }
+  function wireBusy(sh, day, reopen) {
+    sh.querySelector("#m-busy")?.addEventListener("click", async () => {
+      await saveMeal(day, { busy: !isBusy(day) });
+      render(); reopen();
+    });
+  }
+
+  // Eigen gerecht: één ingrediënt per regel, bv. "500 g gehakt"
+  const UNITS = "g|kg|ml|cl|l|el|kl|tl|stuk|stuks|blik|blikken|pot|potten|zak|zakken|pak|pakken|fles|flessen|snede|sneden|teen|tenen|bos|bussel";
+  function parseIngLine(line) {
+    const m = line.trim().match(new RegExp(`^(\\d+(?:[.,]\\d+)?)\\s*(${UNITS})?\\.?\\s+(.+)$`, "i"));
+    if (!m) return { q: null, u: "", n: line.trim() };
+    let u = (m[2] || "stuk").toLowerCase();
+    u = { stuks: "stuk", blikken: "blik", potten: "pot", zakken: "zak", pakken: "pak", flessen: "fles", sneden: "snede", tenen: "teen" }[u] || u;
+    return { q: parseFloat(m[1].replace(",", ".")), u, n: m[3].trim() };
+  }
+  function openRecipeForm(day) {
+    let ahead = false;
+    openSheet(`<h3>Eigen gerecht</h3>
+      <label class="lbl" for="r-name">Naam</label><input class="input" id="r-name" autocomplete="off" placeholder="Bv. Oma's kippensoep">
+      <div class="row" style="margin-top:4px">
+        <div style="flex:1"><label class="lbl" for="r-min">Hoeveel minuten?</label><input class="input" id="r-min" type="number" min="5" max="600" value="30"></div>
+        <div style="flex:1;padding-top:30px"><button type="button" class="chip" id="r-ahead">Kan op voorhand</button></div>
+      </div>
+      <label class="lbl" for="r-link">Link naar het recept (mag leeg)</label><input class="input" id="r-link" type="url" placeholder="https://…" autocomplete="off">
+      <label class="lbl" for="r-ing">Ingrediënten, één per regel</label>
+      <textarea class="input" id="r-ing" placeholder="500 g gehakt&#10;2 ui&#10;1 blik tomatenblokjes"></textarea>
+      <label class="lbl" for="r-steps">Bereiding (mag leeg)</label><textarea class="input" id="r-steps" style="min-height:80px"></textarea>
+      <button class="btn full" id="r-save" style="margin-top:16px">Bewaar${day ? ` en kies voor ${dayShort(day)}` : ""}</button>`, (sh) => {
+      const ab = sh.querySelector("#r-ahead");
+      ab.addEventListener("click", () => { ahead = !ahead; ab.classList.toggle("on", ahead); });
+      setTimeout(() => sh.querySelector("#r-name").focus(), 120);
+      sh.querySelector("#r-save").addEventListener("click", async (e) => {
+        const name = sh.querySelector("#r-name").value.trim(); if (!name) return sh.querySelector("#r-name").focus();
+        let link = sh.querySelector("#r-link").value.trim();
+        if (link && !/^https?:\/\//i.test(link)) link = "https://" + link;
+        const ingredients = sh.querySelector("#r-ing").value.split("\n").map((l) => l.trim()).filter(Boolean).map(parseIngLine).map((i) => ({ ...i, s: guessSection(i.n) }));
+        const steps = sh.querySelector("#r-steps").value.split("\n").map((l) => l.trim()).filter(Boolean);
+        e.target.disabled = true;
+        const { data, error } = await sb.from("recipes").insert({ name, minutes: Math.max(1, Math.min(600, Number(sh.querySelector("#r-min").value) || 30)), make_ahead: ahead, link: link || null, ingredients, steps }).select().single();
+        if (error) { e.target.disabled = false; return toast("Bewaren lukte niet."); }
+        await reloadNow("recipes");
+        if (day) { await chooseMeal(day, "o:" + data.id); render(); openMeal(day); } else { closeSheet(); render(); }
+        toast("Gerecht bewaard. Het komt voortaan ook in de voorstellen.");
+      });
+    });
+  }
+
+  // Alle ingrediënten van de week in één keer
+  function openWeekShop(ws) {
+    const t = todayStr();
+    const meals = S.meals.filter((m) => m.day >= ws && m.day <= addDays(ws, 6) && m.day >= t && !m.ingredients_done && recipeByKey(m.recipe_key)?.ingredients.length);
+    meals.sort((a, b) => (a.day < b.day ? -1 : 1));
+    if (!meals.length) return toast("Er zijn geen gerechten meer waarvan de ingrediënten nog niet bekeken zijn.");
+    const list = aggregate(meals.map((m) => recipeByKey(m.recipe_key).ingredients));
+    openSheet(`<h3>Boodschappen voor deze dagen</h3>
+      <p class="small muted" style="margin:0 0 6px">Voor: ${meals.map((m) => `${DAYS[parseYmd(m.day).getDay()]} ${esc(mealTitle(m))}`).join(" · ")}<br>Vink uit wat je al in huis hebt.</p>
+      ${ingPicker(list)}
+      <button class="btn full" id="w-shop" style="margin-top:12px">Zet op de boodschappenlijst</button>`, (sh) => {
+      sh.querySelector("#w-shop").addEventListener("click", async (e) => {
+        e.target.disabled = true;
+        const n = await addIngredients(sh, list);
+        if (n < 0) { e.target.disabled = false; return; }
+        await Promise.all(meals.map((m) => sb.from("meals").update({ ingredients_done: true }).eq("household_id", S.household.id).eq("day", m.day)));
+        await reloadNow("meals"); closeSheet(); render();
+        toast(`${n} ${n === 1 ? "ding" : "dingen"} op de boodschappenlijst.`, "Bekijk", () => { location.hash = "boodschappen"; });
+      });
+    });
+  }
+
+  // ── Opvang ─────────────────────────────────────────────────────
+  const KINDS = [["oppassen", "Oppassen"], ["halen", "Ophalen"], ["brengen", "Brengen"], ["halen-brengen", "Halen en brengen"]];
+  const careOn = (day) => S.care.filter((c) => c.day === day).sort((a, b) => ((a.start_time || "") < (b.start_time || "") ? -1 : 1));
+  const kidNames = (c) => (c.kid_ids || []).map((id) => S.kids.find((k) => k.id === id)?.name).filter(Boolean);
+  const helperOf = (c) => S.helpers.find((h) => h.id === c.helper_id);
+  const hm = (t) => (t ? t.slice(0, 5) : "");
+  const careTime = (c) => (c.start_time && c.end_time ? `${hm(c.start_time)}–${hm(c.end_time)}` : c.start_time ? `om ${hm(c.start_time)}` : "");
+  const STATUS = { open: ["nog niemand gevraagd", "warn"], gevraagd: ["wacht op antwoord", "wait"], bevestigd: ["geregeld ✓", "ok"] };
+  function careWhat(c) {
+    const kids = joinAnd(kidNames(c)) || "de kinderen";
+    return { oppassen: `oppassen op ${kids}`, halen: `${kids} ophalen`, brengen: `${kids} brengen`, "halen-brengen": `${kids} halen en brengen` }[c.kind] || kids;
+  }
+  function careLine(c, act = "care-edit") {
+    const h = helperOf(c), [label, cls] = STATUS[c.status] || STATUS.open;
+    return `<button class="care-line" data-act="${act}" data-id="${c.id}"><span class="ico">🧒</span>
+      <span class="ct"><b>${esc(h ? h.name : "Opvang")}</b> · ${esc(careWhat(c))}${careTime(c) ? ` · ${careTime(c)}` : ""}</span>
+      <span class="badge st-${cls}">${label}</span></button>`;
+  }
+  function careMessage(helper, needs) {
+    const sorted = [...needs].sort((a, b) => (a.day + (a.start_time || "") < b.day + (b.start_time || "") ? -1 : 1));
+    const one = (c) => `${dayLong(c.day)}${careTime(c) ? " " + (c.start_time && c.end_time ? `van ${hm(c.start_time)} tot ${hm(c.end_time)}` : careTime(c)) : ""}`;
+    const extra = (c) => (c.note ? ` (${c.note})` : "");
+    if (sorted.length === 1) {
+      const c = sorted[0];
+      return `Hoi ${helper.name}! Zou jij op ${one(c)} kunnen ${careWhat(c)}?${extra(c)}\nLaat je even weten of dat lukt? Dankjewel! 💛`;
+    }
+    return [`Hoi ${helper.name}! Zou jij ons kunnen helpen met de kinderen?`, ...sorted.map((c) => `• ${one(c)}: ${careWhat(c)}${extra(c)}`), "Laat je even weten wat lukt? Dankjewel! 💛"].join("\n");
+  }
+  function waLink(helper, text) {
+    let p = (helper.phone || "").replace(/[^\d+]/g, "");
+    if (p.startsWith("+")) p = p.slice(1); else if (p.startsWith("00")) p = p.slice(2); else if (p.startsWith("0")) p = "32" + p.slice(1);
+    return `https://wa.me/${p.length >= 8 ? p : ""}?text=${encodeURIComponent(text)}`;
+  }
+  async function askHelper(helper, needs) {
+    window.open(waLink(helper, careMessage(helper, needs)), "_blank", "noopener");
+    const now = new Date().toISOString();
+    const { error } = await sb.from("care_needs").update({ status: "gevraagd", asked_at: now, helper_id: helper.id }).in("id", needs.map((c) => c.id));
+    if (error) return toast("Bewaren lukte niet.");
+    await reloadNow("care_needs");
+    toast(`Bericht voor ${helper.name} staat klaar in WhatsApp. Tik daar zelf op verzenden.`);
+  }
+  async function confirmCare(c) {
+    await sb.from("care_needs").update({ status: "bevestigd", confirmed_at: new Date().toISOString() }).eq("id", c.id);
+    await reloadNow("care_needs");
+  }
+  function careAgenda(c) {
+    const h = helperOf(c);
+    const title = `🧒 ${h ? h.name + ": " : ""}${careWhat(c)}`;
+    const start = hm(c.start_time) || "09:00";
+    window.open(gcalLink({ title, details: c.note || "", date: c.day, start, end: hm(c.end_time), allDay: !c.start_time }), "_blank", "noopener");
+    sb.from("care_needs").update({ in_agenda: true }).eq("id", c.id).then(() => reload("care_needs"));
+    toast("Kies de gezinsagenda en tik zelf op Opslaan.");
+    setTimeout(loadAgenda, 20000);
+  }
+
+  // Eén opvangmoment toevoegen of aanpassen
+  function openCare(existing, after) {
+    const isNew = !existing?.id;
+    const c = { day: todayStr(), kid_ids: [], kind: "oppassen", start_time: null, end_time: null, note: "", helper_id: S.helpers[0]?.id || null, status: "open", ...existing };
+    const done = () => { if (after) after(); else { closeSheet(); render(); } };
+    const evs = S.agendaState === "ok" ? eventsOn(c.day) : [];
+    const h = helperOf(c);
+    const statusLine = c.status === "gevraagd" ? `<p class="nudge lav small" style="margin:10px 0">Gevraagd aan ${esc(h?.name || "?")} ${c.asked_at ? "op " + fmtDay(tzDayKey(new Date(c.asked_at))) : ""}. Wacht op antwoord.</p>`
+      : c.status === "bevestigd" ? `<p class="nudge small" style="margin:10px 0">${esc(h?.name || "?")} zei ja ✓</p>` : "";
+    openSheet(`<h3>${isNew ? "Opvang nodig" : "Opvang"}</h3>
+      ${statusLine}
+      <label class="lbl" for="c-day">Welke dag?</label><input class="input" type="date" id="c-day" value="${c.day}">
+      <div class="small muted" id="c-evs" style="margin-top:4px">${evs.length ? "In de agenda: " + evs.slice(0, 4).map((e) => `${e.allDay ? "" : fmtTime(new Date(e.start)) + " "}${esc(e.title)}`).join(" · ") : ""}</div>
+      <label class="lbl">Voor wie?</label>
+      <div class="chips" id="c-kids">${S.kids.map((k) => `<button type="button" class="chip ${c.kid_ids.includes(k.id) ? "on" : ""}" data-v="${k.id}">${esc(k.name)}</button>`).join("") || `<span class="small muted">Nog geen kinderen ingesteld.</span>`}</div>
+      <label class="lbl">Wat?</label>
+      <div class="chips" id="c-kind">${KINDS.map(([v, l]) => `<button type="button" class="chip ${c.kind === v ? "on" : ""}" data-v="${v}">${l}</button>`).join("")}</div>
+      <div class="row" style="margin-top:4px">
+        <div style="flex:1"><label class="lbl" for="c-start">Van</label><input class="input" type="time" id="c-start" value="${hm(c.start_time)}"></div>
+        <div style="flex:1"><label class="lbl" for="c-end">Tot</label><input class="input" type="time" id="c-end" value="${hm(c.end_time)}"></div>
+      </div>
+      <label class="lbl" for="c-note">Uitleg voor in het bericht (mag leeg)</label>
+      <input class="input" id="c-note" value="${esc(c.note || "")}" placeholder="Bv. van school naar de turnles, Alain werkt" autocomplete="off">
+      <label class="lbl">Wie vragen?</label>
+      <div class="chips" id="c-helper">${S.helpers.map((x) => `<button type="button" class="chip lav ${c.helper_id === x.id ? "on" : ""}" data-v="${x.id}">${esc(x.name)}</button>`).join("")}</div>
+      <div class="row" style="margin-top:16px">
+        ${c.status === "gevraagd" ? `<button class="btn" id="c-yes" style="flex:1">Ze zei ja ✓</button><button class="btn ghost" id="c-ask">Opnieuw sturen</button>`
+          : c.status === "bevestigd" ? `<button class="btn lav" id="c-cal" style="flex:1">${c.in_agenda ? "Opnieuw in de agenda" : "Zet in de gezinsagenda"}</button>`
+          : `<button class="btn" id="c-ask" style="flex:1">Vraag via WhatsApp</button>`}
+      </div>
+      <div class="row" style="margin-top:8px">
+        <button class="btn ghost" id="c-save" style="flex:1">${c.status === "open" ? "Bewaar, ik vraag later" : "Bewaar"}</button>
+        ${!isNew ? `<button class="btn ghost" id="c-del">Niet meer nodig</button>` : ""}
+      </div>`, (sh) => {
+      const multi = (id, arr) => sh.querySelector(id).addEventListener("click", (e) => {
+        const b = e.target.closest(".chip"); if (!b) return;
+        const i = arr.indexOf(b.dataset.v); if (i >= 0) arr.splice(i, 1); else arr.push(b.dataset.v);
+        b.classList.toggle("on", i < 0);
+      });
+      const one = (id, cb) => sh.querySelector(id).addEventListener("click", (e) => {
+        const b = e.target.closest(".chip"); if (!b) return;
+        sh.querySelectorAll(id + " .chip").forEach((x) => x.classList.toggle("on", x === b)); cb(b.dataset.v);
+      });
+      c.kid_ids = [...c.kid_ids];
+      multi("#c-kids", c.kid_ids);
+      one("#c-kind", (v) => { c.kind = v; });
+      one("#c-helper", (v) => { c.helper_id = v; });
+      sh.querySelector("#c-day").addEventListener("change", (e) => {
+        const d = e.target.value; if (!d) return;
+        const ev = S.agendaState === "ok" ? eventsOn(d) : [];
+        sh.querySelector("#c-evs").innerHTML = ev.length ? "In de agenda: " + ev.slice(0, 4).map((x) => `${x.allDay ? "" : fmtTime(new Date(x.start)) + " "}${esc(x.title)}`).join(" · ") : "";
+      });
+      const collect = () => ({
+        day: sh.querySelector("#c-day").value || c.day, kid_ids: c.kid_ids, kind: c.kind,
+        start_time: sh.querySelector("#c-start").value || null, end_time: sh.querySelector("#c-end").value || null,
+        note: sh.querySelector("#c-note").value.trim() || null, helper_id: c.helper_id,
+      });
+      const save = async (extra = {}) => {
+        const row = { ...collect(), ...extra };
+        if (!row.kid_ids.length) { toast("Duid aan voor welke kinderen."); return null; }
+        const res = isNew ? await sb.from("care_needs").insert(row).select().single() : await sb.from("care_needs").update(row).eq("id", c.id).select().single();
+        if (res.error) { toast("Bewaren lukte niet."); return null; }
+        await reloadNow("care_needs");
+        return res.data;
+      };
+      sh.querySelector("#c-save").addEventListener("click", async () => { if (await save()) { done(); toast("Bewaard."); } });
+      sh.querySelector("#c-ask")?.addEventListener("click", async () => {
+        const helper = S.helpers.find((x) => x.id === c.helper_id);
+        if (!helper) return toast("Kies eerst wie je vraagt.");
+        const row = await save(); if (!row) return;
+        await askHelper(helper, [row]); done();
+      });
+      sh.querySelector("#c-yes")?.addEventListener("click", async () => { const row = await save(); if (!row) return; await confirmCare(row); done(); toast("Fijn, geregeld. 💛"); });
+      sh.querySelector("#c-cal")?.addEventListener("click", async () => { const row = await save(); if (!row) return; careAgenda(row); done(); });
+      sh.querySelector("#c-del")?.addEventListener("click", async () => {
+        const copy = { ...S.care.find((x) => x.id === c.id) };
+        await sb.from("care_needs").delete().eq("id", c.id);
+        await reloadNow("care_needs"); done();
+        toast(copy.in_agenda ? "Verwijderd. Haal het ook uit de gezinsagenda." : "Verwijderd.", "Ongedaan maken", async () => {
+          const { household_id, ...rest } = copy; await sb.from("care_needs").insert(rest); await reloadNow("care_needs"); render();
+        });
+      });
+    });
+  }
+
+  // Wekelijkse opvangcheck: de komende 2 weken overlopen
+  function checkStart() {
+    const t = todayStr(), wd = parseYmd(t).getDay();
+    return wd === 0 ? addDays(t, 1) : wd === 6 ? addDays(t, 2) : weekStart(t);
+  }
+  const checkDone = () => S.checks.some((x) => x.week === checkStart());
+  const checkDue = () => [0, 1, 2].includes(parseYmd(todayStr()).getDay()) && !checkDone();
+  function openCheck() {
+    const start = checkStart(), t = todayStr();
+    const days = [...Array(14)].map((_, i) => addDays(start, i)).filter((d) => d >= t);
+    const open = S.care.filter((c) => c.status === "open" && c.day >= t && c.day <= addDays(start, 13) && c.helper_id);
+    const byHelper = S.helpers.map((h) => [h, open.filter((c) => c.helper_id === h.id)]).filter(([, l]) => l.length);
+    const unassigned = S.care.filter((c) => c.status === "open" && c.day >= t && !c.helper_id).length;
+    openSheet(`<h3>Opvangcheck</h3>
+      <p class="small muted" style="margin:0 0 8px">Loop de komende 2 weken even door. Moet iemand ergens zijn terwijl er niemand thuis is? Tik op <b>+ opvang</b>.</p>
+      <div class="chk">${days.map((d) => {
+        const evs = S.agendaState === "ok" ? eventsOn(d) : [];
+        const needs = careOn(d);
+        const monday = parseYmd(d).getDay() === 1 && d !== days[0];
+        return `${monday ? `<div class="section-title" style="margin-top:10px">Week van ${dayShort(d)}</div>` : ""}<div class="chk-day ${parseYmd(d).getDay() % 6 === 0 ? "weekend" : ""}">
+          <div class="chk-head"><b>${dayShort(d)}</b><button class="btn small ghost" data-c="add" data-day="${d}">+ opvang</button></div>
+          ${evs.length ? `<div class="small muted">${evs.slice(0, 4).map((e) => `${e.allDay ? "" : fmtTime(new Date(e.start)) + " "}${esc(e.title)}`).join(" · ")}</div>` : ""}
+          ${needs.map((c) => careLine(c, "care-in-check")).join("")}</div>`;
+      }).join("")}</div>
+      ${S.agendaState !== "ok" ? `<p class="small muted">De agenda kon niet geladen worden, dus je ziet hier enkel de opvang.</p>` : ""}
+      ${byHelper.length ? `<label class="lbl">Klaar om te vragen</label>${byHelper.map(([h, l]) => `<button class="btn full lav" data-c="ask" data-h="${h.id}" style="margin-top:6px">Vraag ${esc(h.name)} via WhatsApp (${l.length} ${l.length === 1 ? "moment" : "momenten"})</button>`).join("")}` : ""}
+      ${unassigned ? `<p class="small muted">${unassigned} ${unassigned === 1 ? "moment heeft" : "momenten hebben"} nog niemand om te vragen.</p>` : ""}
+      <button class="btn full" data-c="done" style="margin-top:14px">Klaar, alles nagekeken ✓</button>`, (sh) => {
+      sh.addEventListener("click", async (e) => {
+        const b = e.target.closest("[data-c], [data-act='care-in-check']"); if (!b) return;
+        if (b.dataset.act === "care-in-check") return openCare(S.care.find((x) => x.id === b.dataset.id), openCheck);
+        if (b.dataset.c === "add") return openCare({ day: b.dataset.day }, openCheck);
+        if (b.dataset.c === "ask") { const h = S.helpers.find((x) => x.id === b.dataset.h); await askHelper(h, open.filter((c) => c.helper_id === h.id)); return openCheck(); }
+        if (b.dataset.c === "done") {
+          await sb.from("care_checks").upsert({ household_id: S.household.id, week: start, done_by: S.user.id }, { onConflict: "household_id,week" });
+          await reloadNow("care_checks"); closeSheet(); render();
+          toast("Nagekeken. Dat is weer uit je hoofd. 🌿");
+        }
+      });
+    });
+  }
+
+  // Kinderen en wie kan opvangen
+  function openPeople() {
+    const row = (kind, x, ph) => `<div class="row people-row" data-kind="${kind}" data-id="${x?.id || ""}" style="margin-top:6px">
+      <input class="input" data-f="name" value="${esc(x?.name || "")}" placeholder="${ph}" style="flex:1">
+      ${kind === "helper" ? `<input class="input" data-f="phone" type="tel" value="${esc(x?.phone || "")}" placeholder="gsm (mag leeg)" style="flex:1">` : ""}</div>`;
+    openSheet(`<h3>Kinderen en opvang</h3>
+      <label class="lbl">Kinderen</label>${S.kids.map((k) => row("kid", k, "Naam")).join("")}${row("kid", null, "+ kind toevoegen")}
+      <label class="lbl">Wie kan je vragen?</label>
+      <p class="small muted" style="margin:0">Met een gsm-nummer opent WhatsApp meteen het juiste gesprek. Zonder kies je zelf het contact. Het nummer blijft in jullie eigen gezinsdeel.</p>
+      ${S.helpers.map((h) => row("helper", h, "Naam")).join("")}${row("helper", null, "+ iemand toevoegen")}
+      <p class="small muted" style="margin:8px 0 0">Maak een naam leeg om hem te verwijderen.</p>
+      <button class="btn full" id="pp-save" style="margin-top:16px">Bewaar</button>`, (sh) => {
+      sh.querySelector("#pp-save").addEventListener("click", async (e) => {
+        e.target.disabled = true;
+        const jobs = [];
+        sh.querySelectorAll(".people-row").forEach((r, i) => {
+          const table = r.dataset.kind === "kid" ? "kids" : "helpers";
+          const name = r.querySelector('[data-f="name"]').value.trim();
+          const vals = { name, sort: i };
+          if (table === "helpers") vals.phone = r.querySelector('[data-f="phone"]').value.trim() || null;
+          if (r.dataset.id) jobs.push(name ? sb.from(table).update(vals).eq("id", r.dataset.id) : sb.from(table).delete().eq("id", r.dataset.id));
+          else if (name) jobs.push(sb.from(table).insert(vals));
+        });
+        const res = await Promise.all(jobs);
+        if (res.some((x) => x.error)) { e.target.disabled = false; return toast("Bewaren lukte niet helemaal."); }
+        await Promise.all([reloadNow("kids"), reloadNow("helpers")]); closeSheet(); render(); toast("Bewaard.");
+      });
+    });
+  }
+
+  // ── Weekoverzicht ──────────────────────────────────────────────
+  function viewWeek() {
+    const t = todayStr();
+    // Blokken van 7 dagen vanaf vandaag: zo staat wat komt altijd bovenaan
+    const ws = addDays(t, 7 * S.weekOffset), we = addDays(ws, 6);
+    const d0 = parseYmd(ws), d1 = parseYmd(we);
+    const range = d0.getMonth() === d1.getMonth() ? `${d0.getDate()}–${d1.getDate()} ${MONTHS[d1.getMonth()]}` : `${d0.getDate()} ${MONTHS[d0.getMonth()]} – ${d1.getDate()} ${MONTHS[d1.getMonth()]}`;
+    const label = S.weekOffset === 0 ? `Komende 7 dagen <span class="small muted">· ${range}</span>` : range;
+    const days = [...Array(7)].map((_, i) => addDays(ws, i));
+    const waiting = S.care.filter((c) => c.day >= t && c.status !== "bevestigd").sort((a, b) => (a.day < b.day ? -1 : 1));
+    const toShop = S.meals.some((m) => m.day >= ws && m.day <= addDays(ws, 6) && m.day >= t && !m.ingredients_done && recipeByKey(m.recipe_key)?.ingredients.length);
+
+    const checkCard = checkDue() ? `<section class="card soft-lav"><h2>🗓️ Opvangcheck</h2>
+      <p class="small" style="margin:0 0 10px">Even de komende 2 weken overlopen: wie moet waar zijn, en is er opvang nodig?</p>
+      <button class="btn lav" data-act="care-check">Start de check</button></section>` : "";
+    const waitCard = waiting.length ? `<section class="card"><h2>🧒 Opvang te regelen <span class="count">${waiting.length}</span></h2>
+      ${waiting.slice(0, 6).map((c) => `<div class="wait-row"><div class="small"><b>${c.day === t ? "Vandaag" : dayShort(c.day)}</b></div>${careLine(c)}
+        ${c.status === "gevraagd" ? `<div class="row" style="margin:2px 0 8px"><button class="btn small" data-act="care-yes" data-id="${c.id}">Ze zei ja ✓</button><button class="btn small ghost" data-act="care-edit" data-id="${c.id}">Iemand anders vragen</button></div>` : ""}</div>`).join("")}</section>` : "";
+
+    return `${top("Week", "Eten en opvang, dag per dag.")}
+      ${checkCard}${waitCard}
+      <div class="week-nav"><button class="icon-btn" data-act="week:-1" aria-label="Vorige week">‹</button><b>${label}</b><button class="icon-btn" data-act="week:1" aria-label="Volgende week">›</button></div>
+      ${(() => { const seen = new Set(); return days.map((d) => dayCard(d, d < t, d === t, seen)).join(""); })()}
+      ${toShop ? `<button class="btn ghost full" data-act="week-shop" data-day="${ws}" style="margin-top:8px">🛒 Alle ingrediënten van deze dagen naar de lijst</button>` : ""}
+      <div class="row" style="justify-content:space-between;margin-top:12px">
+        <button class="link small" data-act="care-check">Opvangcheck${checkDone() ? " ✓" : ""}</button>
+        <button class="link small" data-act="people">Kinderen en oma's</button>
+        <button class="link small" data-act="recipe-new">+ Eigen gerecht</button></div>`;
+  }
+
+  function dayCard(day, past, today, seen = new Set()) {
+    const m = mealOn(day), busy = !past && isBusy(day), needs = careOn(day);
+    const evs = S.agendaState === "ok" ? eventsOn(day) : [];
+    let meal;
+    if (m?.recipe_key) {
+      meal = `<button class="meal-line" data-act="meal" data-day="${day}"><span class="ico">🍽️</span><span class="mt">${esc(mealTitle(m))}</span>
+        ${!past && !m.ingredients_done ? `<span class="badge">ingrediënten?</span>` : ""}${m.in_agenda ? `<span class="badge st-ok">in agenda</span>` : ""}</button>`;
+    } else if (past) {
+      meal = "";
+    } else {
+      // Elke dag andere voorstellen, zodat de week niet drie keer hetzelfde toont
+      const sug = suggestFor(day, 3, seen); sug.forEach((r) => seen.add(r.key));
+      meal = `<div class="sugg">${sug.map((r) => `<button class="sugg-btn" data-act="pick-meal" data-day="${day}" data-key="${esc(r.key)}"><span>${esc(r.name)}</span><small>${r.minutes} min${busy && r.make_ahead && r.minutes > 25 ? " · maak op voorhand" : ""}</small></button>`).join("")}
+        <div class="sugg-tools"><button class="link small" data-act="reroll" data-day="${day}">🔄 Andere</button><button class="link small" data-act="meal" data-day="${day}">Zoeken…</button></div></div>`;
+    }
+    return `<section class="card day-card ${past ? "past" : ""} ${today ? "today" : ""}">
+      <div class="day-head"><b>${today ? "Vandaag" : DAYS_LONG[parseYmd(day).getDay()]}</b><span class="small muted">${parseYmd(day).getDate()} ${MONTHS[parseYmd(day).getMonth()]}</span>
+        ${busy ? `<button class="badge busy" data-act="meal" data-day="${day}">drukke avond</button>` : ""}
+        ${!past ? `<button class="link small" style="margin-left:auto" data-act="care-new" data-day="${day}">+ opvang</button>` : ""}</div>
+      ${evs.length && !past ? `<div class="small muted day-evs">${evs.slice(0, 3).map((e) => `${e.allDay ? "" : fmtTime(new Date(e.start)) + " "}${esc(e.title)}`).join(" · ")}${evs.length > 3 ? ` · +${evs.length - 3}` : ""}</div>` : ""}
+      ${needs.map((c) => careLine(c)).join("")}
+      ${meal}</section>`;
+  }
+
+  // Op Vandaag: eten vanavond en opvang vandaag/morgen
+  function homeCard() {
+    const t = todayStr(), tm = addDays(t, 1);
+    const m = mealOn(t);
+    const care = [...careOn(t), ...careOn(tm)];
+    const meal = m?.recipe_key
+      ? `<button class="meal-line" data-act="meal" data-day="${t}"><span class="ico">🍽️</span><span class="mt">${esc(mealTitle(m))}</span>${!m.ingredients_done ? `<span class="badge">ingrediënten?</span>` : ""}</button>`
+      : `<button class="meal-line empty-meal" data-act="meal" data-day="${t}"><span class="ico">🍽️</span><span class="mt">Nog niets gekozen voor vanavond</span><span class="badge st-wait">kies</span></button>`;
+    return `<section class="card"><h2>Vanavond${care.length ? " en opvang" : ""}</h2>${meal}
+      ${care.map((c) => `<div class="small muted" style="margin:8px 0 0">${c.day === t ? "Vandaag" : "Morgen"}</div>${careLine(c)}`).join("")}</section>`;
+  }
+
   // ── Sheets (onderbladen) ───────────────────────────────────────
   function openSheet(html, onMount) {
     overlay.innerHTML = `<div class="backdrop" data-close="1"><div class="sheet" role="dialog" aria-modal="true"><div class="grab"></div>${html}</div></div>`;
@@ -578,6 +1152,8 @@
       ${endingSoon.length ? `<div class="day-label">Nog deze week</div><ul style="padding-left:18px;margin:4px 0">${endingSoon.map((x) => li(esc(x.title))).join("")}</ul>` : ""}
       ${looks.length ? `<p class="small" style="margin:10px 0 0">🅿️ Je wou vandaag even kijken naar ${looks.length === 1 ? "iets" : looks.length + " dingen"} uit je piekerparking.</p>` : ""}
       ${S.inbox.length ? `<p class="small" style="margin:10px 0 0">📥 ${S.inbox.length} ${S.inbox.length === 1 ? "briefje" : "briefjes"} in je bakje.</p>` : ""}
+      ${mealOn(t)?.recipe_key ? `<p class="small" style="margin:10px 0 0">🍽️ Vanavond: <b>${esc(mealTitle(mealOn(t)))}</b></p>` : ""}
+      ${careOn(t).length ? `<p class="small" style="margin:10px 0 0">🧒 Opvang: ${careOn(t).map((c) => `${esc(helperOf(c)?.name || "?")}, ${esc(careWhat(c))} ${careTime(c)}`).join(" · ")}</p>` : ""}
       <p class="small" style="margin:10px 0 0">🌿 Minimoment van vandaag: <b>${mini.ico} ${mini.t}</b></p>
       <button class="btn full" id="daily-ok" style="margin-top:16px">Oké, gezien</button>`, (sh) => {
       sh.querySelector("#daily-ok").addEventListener("click", closeSheet);
@@ -1189,11 +1765,30 @@
   root.addEventListener("click", async (e) => {
     const el = e.target.closest("[data-act]"); if (!el) return;
     const act = el.dataset.act, id = el.dataset.id;
-    if (act.startsWith("go:")) { location.hash = act.slice(3); return; }
-    if (act.startsWith("tab:")) { S.takenTab = act.slice(4); return render(); }
+    if (act.startsWith("go:")) { const h = act.slice(3); if (location.hash === "#" + h) route(); else location.hash = h; return; }
+    if (act.startsWith("tab:")) { S.listTab = act.slice(4); return render(); }
     if (act.startsWith("filter:")) { S.takenFilter = act.slice(7); return render(); }
     if (act.startsWith("mini:")) { const m = MINIS.find((x) => x.key === act.slice(5)); return m && playMini(m); }
+    if (act.startsWith("week:")) { S.weekOffset = Math.max(-4, Math.min(6, S.weekOffset + Number(act.slice(5)))); await ensureMeals(); return render(); }
+    const day = el.dataset.day;
     switch (act) {
+      case "meal": return openMeal(day);
+      case "pick-meal": {
+        el.disabled = true;
+        if (await chooseMeal(day, el.dataset.key)) { render(); toast(`Gekozen voor ${dayShort(day)}.`, "Ingrediënten", () => openMeal(day)); }
+        return;
+      }
+      case "reroll": S.reroll[day] = (S.reroll[day] || 0) + 1; return render();
+      case "week-shop": return openWeekShop(day);
+      case "recipe-new": return openRecipeForm(null);
+      case "care-new": return openCare({ day });
+      case "care-edit": return openCare(S.care.find((x) => x.id === id));
+      case "care-check": return openCheck();
+      case "care-yes": {
+        const c = S.care.find((x) => x.id === id); await confirmCare(c); render();
+        return toast("Fijn, geregeld. 💛", "Zet in agenda", () => careAgenda(S.care.find((x) => x.id === id)));
+      }
+      case "people": return openPeople();
       case "dump": return openDump();
       case "settings": return openSettings();
       case "evening": return openEvening();
