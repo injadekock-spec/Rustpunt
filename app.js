@@ -257,17 +257,32 @@
     return fmtDay(t.due_date);
   }
 
+  // Minimomenten die je in de app zelf doet: kort, en ook haalbaar met de kinderen in de buurt.
   const MINIS = [
-    { key: "adem", ico: "🌬️", t: "Ademen", d: "2 minuten, rustig in en uit", min: 2, breathe: true },
-    { key: "lezen", ico: "📖", t: "Even lezen", d: "10 minuten, één hoofdstuk", min: 10, msg: "Pak je boek. Niets anders hoeft nu." },
-    { key: "rek", ico: "🧘", t: "Rek & strek", d: "5 minuten zachte yoga", min: 5, msg: "Strek je armen, rol je schouders, adem mee." },
-    { key: "buiten", ico: "🌳", t: "Even naar buiten", d: "5 minuten in de tuin", min: 5, msg: "Frisse lucht. Kijk omhoog, voel de grond." },
-    { key: "thee", ico: "🍵", t: "Thee in stilte", d: "5 minuten zonder scherm", min: 5, msg: "Warm kopje, telefoon weg. Gewoon zijn." },
-    { key: "puzzel", ico: "🧩", t: "Puzzelstukjes", d: "10 minuten puzzelen", min: 10, msg: "Een paar stukjes leggen. Het hoeft niet af." },
+    { key: "zucht", ico: "😮‍💨", t: "Diepe zucht", d: "1 min · 2x in, lang uit", daily: true, kind: "breath", total: 60,
+      pattern: [["Adem in door je neus…", 2.5, 0.85], ["…en nog een klein beetje", 1.2, 1], ["Lang uitblazen door je mond", 6, 0.55]] },
+    { key: "adem", ico: "🌬️", t: "Rustig ademen", d: "2 min · in en langzaam uit", daily: true, kind: "breath", total: 120,
+      pattern: [["Adem in…", 4, 1], ["En rustig uit…", 6, 0.55]] },
+    { key: "vierkant", ico: "🟦", t: "Vierkant ademen", d: "2 min · 4 tellen per kant", daily: true, kind: "breath", total: 120,
+      pattern: [["Adem in… 2… 3… 4", 4, 1], ["Hou even vast", 4, 1], ["Adem uit… 2… 3… 4", 4, 0.55], ["Even leeg", 4, 0.55]] },
+    { key: "ballon", ico: "🎈", t: "Ballon blazen", d: "1 min · samen met de kinderen", daily: true, kind: "breath", total: 60, balloon: true,
+      intro: "Doe het samen: ruik aan een bloem, blaas een ballon op.",
+      pattern: [["Ruik aan de bloem 🌸", 3, 0.5], ["Blaas de ballon op 🎈", 5, 1.05]] },
+    { key: "zintuigen", ico: "👀", t: "5-4-3-2-1", d: "2 min · terug in het nu", daily: true, kind: "steps",
+      steps: [["5", "Noem 5 dingen die je ziet"], ["4", "Voel 4 dingen: je voeten, je kleren, de stoel…"], ["3", "Luister naar 3 geluiden"], ["2", "Merk 2 geuren op"], ["1", "Eén ding dat je proeft, of één slok water"]] },
+    { key: "schouders", ico: "🙆‍♀️", t: "Schouders los", d: "1 min · even ontspannen", daily: true, kind: "cues",
+      cues: [["Trek je schouders op naar je oren… en adem in", 6], ["Laat ze zakken. Adem uit.", 6], ["Nog eens: schouders omhoog…", 6], ["…en laat los", 6], ["Draai je schouders rustig naar achteren", 10], ["Ontspan je kaak. Tong los van je gehemelte.", 10], ["Laat je handen zwaar worden", 10], ["Goed zo", 6]] },
+    { key: "hart", ico: "🤍", t: "Hand op je hart", d: "1 min · even lief voor jezelf", daily: true, kind: "cues",
+      cues: [["Leg een hand op je hart", 8], ["Voel hoe je hand warm wordt", 10], ["Dit is een drukke dag", 10], ["Ik doe wat ik kan", 10], ["En dat is genoeg", 12], ["Adem nog één keer rustig uit", 8]] },
+    { key: "geluid", ico: "🌧️", t: "Rustgeluid", d: "3 min · zacht geruis, ogen dicht mag", daily: true, kind: "sound", total: 180 },
+    { key: "goed", ico: "✨", t: "Eén goed ding", d: "1 min · wat lukte vandaag?", daily: true, kind: "write" },
+    { key: "lezen", ico: "📖", t: "Even lezen", d: "10 min · één hoofdstuk", kind: "timer", min: 10, msg: "Pak je boek. Niets anders hoeft nu." },
+    { key: "thee", ico: "🍵", t: "Thee in stilte", d: "5 min · zonder scherm", kind: "timer", min: 5, msg: "Warm kopje, telefoon weg. Gewoon zijn." },
   ];
+  const DAILY = MINIS.filter((m) => m.daily);
   function miniOfDay(s = todayStr()) {
     const d = parseYmd(s); const doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
-    return MINIS[doy % MINIS.length];
+    return DAILY[doy % DAILY.length];
   }
   const miniDoneToday = () => S.rest.some((r) => r.user_id === S.user.id && r.kind === "mini" && r.done_at && tzDayKey(new Date(r.done_at)) === todayStr());
 
@@ -343,30 +358,6 @@
     { ico: "🚶", t: "Wandeling", when: "dag" },
   ];
 
-  // Zoek rustige momenten in de komende 7 dagen: avonden zonder afspraken (20u30),
-  // en in het weekend ook een namiddag (14u) voor een wandeling.
-  function suggestions() {
-    const out = [];
-    const t = todayStr();
-    for (let i = 0; i < 8; i++) {
-      const d = addDays(t, i), wd = parseYmd(d).getDay();
-      const load = eventsOn(d).filter((e) => !e.allDay).length + openTasks().filter((x) => x.due_date === d && x.due_scope === "dag").length;
-      if ((wd === 0 || wd === 6) && !(i === 0 && nowMinutes() > 13 * 60) && !busyBetween(d, 13 * 60, 16 * 60)) out.push({ day: d, time: "14:00", load, kind: "dag" });
-      if (!(i === 0 && nowMinutes() > 20 * 60) && !busyBetween(d, 19 * 60 + 30, 22 * 60 + 30)) out.push({ day: d, time: "20:30", load, kind: "avond" });
-    }
-    out.sort((a, b) => a.load - b.load || (a.day < b.day ? -1 : a.day > b.day ? 1 : 0));
-    return out.map((s, i) => {
-      const fits = ACTIVITIES.filter((a) => a.when === s.kind);
-      const act = fits[(parseYmd(s.day).getDate() + i) % fits.length];
-      return { ...s, act, dur: s.kind === "dag" ? 60 : 30 };
-    });
-  }
-  function slotLabel(s) {
-    const d = parseYmd(s.day);
-    const dayTxt = s.day === todayStr() ? "Vanavond" : s.day === addDays(todayStr(), 1) ? "Morgen" : DAYS_LONG[d.getDay()][0].toUpperCase() + DAYS_LONG[d.getDay()].slice(1);
-    return `${dayTxt} om ${s.time.replace(":", "u")}`;
-  }
-
   function forYouCard(onToday) {
     const mini = miniOfDay();
     const hideMini = store.get("mini-skip") === todayStr() || miniDoneToday();
@@ -380,25 +371,16 @@
         <div class="row"><button class="btn lav small" data-act="rest-done" data-id="${up.id}">Gedaan ✓</button>
         <button class="btn ghost small" data-act="rest-edit" data-id="${up.id}">Verschuiven</button>
         <button class="btn ghost small" data-act="rest-skip" data-id="${up.id}">Lukt niet</button></div></div>`;
-    } else if (S.agendaState !== "loading") {
-      const list = suggestions();
-      const s = list.length ? list[S.suggestSkip % list.length] : null;
-      if (s) {
-        moment = `<div class="foryou-moment"><div class="small muted">Een voorstel</div>
-          <p style="margin:2px 0 10px"><b>${slotLabel(s)}</b> lijkt rustig. Zin in ${s.dur} minuten ${s.act.ico} <b>${esc(s.act.t.toLowerCase())}</b>?</p>
-          <div class="row"><button class="btn lav small" data-act="accept-suggest">Ja, graag</button>
-          <button class="btn ghost small" data-act="next-suggest">Een andere keer</button>
-          <button class="link small" data-act="plan-rest">Zelf kiezen</button></div></div>`;
-      }
     }
     const miniHtml = hideMini ? (miniDoneToday() ? `<p class="small" style="margin:0 0 4px">Je nam vandaag al een minimoment. 🌿</p>` : "") :
       `<div><div class="small muted">Minimoment van vandaag</div>
         <div style="font-weight:800">${mini.ico} ${mini.t} <span class="small muted" style="font-weight:600">· ${mini.d}</span></div>
         <div class="row" style="margin-top:8px"><button class="btn lav small" data-act="mini:${mini.key}">Nu doen</button>
+        <button class="link small" data-act="mini-other">Iets anders</button>
         <button class="link small" data-act="mini-skip">Niet vandaag</button></div></div>`;
     return `<section class="card soft-lav"><h2>Voor jou${onToday ? "" : ""}</h2>
       ${miniHtml}${miniHtml && moment ? '<hr class="soft">' : ""}${moment}
-      ${onToday ? "" : `<p class="small muted" style="margin:12px 0 0">Je hoeft niet eerst alles af te hebben. Een moment voor jezelf hoort er gewoon bij.</p>`}</section>`;
+      ${onToday ? "" : `<p class="small muted" style="margin:12px 0 0">Je hoeft niet eerst alles af te hebben. Een moment voor jezelf hoort er gewoon bij. <button class="link small" data-act="plan-rest">Toch iets langers plannen</button></p>`}</section>`;
   }
 
   // ── Taken ──────────────────────────────────────────────────────
@@ -524,6 +506,7 @@
   }
 
   // ── Rust ───────────────────────────────────────────────────────
+  const tile = (m) => `<button class="rest-tile" data-act="mini:${m.key}"><div class="ico">${m.ico}</div><div class="t">${m.t}</div><div class="d">${m.d}</div></button>`;
   function viewRust() {
     const ws = weekStart(), we = addDays(ws, 7);
     const inWeek = (r) => { const k = tzDayKey(new Date(r.done_at || r.planned_at || r.created_at)); return k >= ws && k < we; };
@@ -540,8 +523,10 @@
     return `${top("Rust", "Kleine en grote momenten voor jezelf. Zonder moeten.")}
       ${forYouCard(false)}
       ${partnerLine}
-      <div class="section-title">Alle minimomenten</div>
-      <div class="rest-grid">${MINIS.map((m) => `<button class="rest-tile" data-act="mini:${m.key}"><div class="ico">${m.ico}</div><div class="t">${m.t}</div><div class="d">${m.d}</div></button>`).join("")}</div>
+      <div class="section-title">Hier en nu · 1 tot 3 minuten</div>
+      <div class="rest-grid">${DAILY.map(tile).join("")}</div>
+      <div class="section-title">Als er even tijd is</div>
+      <div class="rest-grid">${MINIS.filter((m) => !m.daily).map((m) => `<button class="rest-tile" data-act="mini:${m.key}"><div class="ico">${m.ico}</div><div class="t">${m.t}</div><div class="d">${m.d}</div></button>`).join("")}</div>
       <section class="card soft-sage" style="margin-top:16px"><p style="margin:0">${summary}</p>
         ${goods.length ? `<p class="small" style="margin:10px 0 0"><b>Wat lukte deze week:</b><br>${goods.map((n) => `· ${esc(n.good)}`).join("<br>")}</p>` : ""}</section>
       ${worryCard()}
@@ -910,36 +895,108 @@
   function clearCalm() { clearInterval(calmTimer); clearTimeout(calmTimer); clearInterval(calmTick); calmTimer = null; calmTick = null; }
   function stopCalm() { clearCalm(); overlay.innerHTML = ""; render(); }
 
-  function startBreathing() {
-    const total = 120; let left = total, phase = 0;
-    overlay.innerHTML = `<div class="calm"><div class="phase" id="c-phase">Maak het je even gemakkelijk</div><div class="breath" id="c-ball"></div>
-      <div class="muted" id="c-left">2:00</div><button class="btn ghost" id="c-stop">Stoppen</button></div>`;
-    const ball = overlay.querySelector("#c-ball"), ph = overlay.querySelector("#c-phase"), lt = overlay.querySelector("#c-left");
-    overlay.querySelector("#c-stop").addEventListener("click", () => { const did = total - left; stopCalm(); if (did >= 30) logMini("Ademen"); });
-    const cycle = () => {
-      if (!calmTick) return;
-      if (phase % 2 === 0) { ph.textContent = "Adem in…"; ball.style.transition = "transform 4s ease-in-out"; ball.style.transform = "scale(1)"; calmTimer = setTimeout(() => { phase++; cycle(); }, 4000); }
-      else { ph.textContent = "En rustig uit…"; ball.style.transition = "transform 6s ease-in-out"; ball.style.transform = "scale(.55)"; calmTimer = setTimeout(() => { phase++; cycle(); }, 6000); }
-    };
-    calmTick = setInterval(() => {
-      left--; lt.textContent = `${Math.floor(left / 60)}:${pad(left % 60)}`;
-      if (left <= 0) finishCalm("Ademen", "Goed gedaan. Wat voel je nu?");
-    }, 1000);
-    calmTimer = setTimeout(cycle, 1500);
+  const startBreathing = () => playMini(MINIS.find((m) => m.key === "adem"));
+  const fmtLeft = (sec) => `${Math.floor(sec / 60)}:${pad(sec % 60)}`;
+  let noise = null;
+  function stopNoise() { try { noise && noise.ctx.close(); } catch (_) { /* */ } noise = null; }
+
+  function playMini(m) {
+    clearCalm(); stopNoise();
+    ({ breath: runBreath, cues: runCues, steps: runSteps, sound: runSound, write: runWrite, timer: runTimer })[m.kind](m);
+  }
+  function calmShell(m, inner, extra = "") {
+    overlay.innerHTML = `<div class="calm"><div class="small muted">${m.ico} ${esc(m.t)}</div>${inner}${extra}
+      <button class="btn ghost" id="c-stop">Stoppen</button></div>`;
+    overlay.querySelector("#c-stop").addEventListener("click", () => { stopNoise(); stopCalm(); });
   }
 
-  function startMini(m) {
-    let left = m.min * 60;
-    overlay.innerHTML = `<div class="calm"><div style="font-size:3rem">${m.ico}</div><div class="phase">${esc(m.t)}</div>
-      <p class="muted" style="max-width:320px;margin:0">${esc(m.msg)}</p><div class="clock" id="c-left">${m.min}:00</div>
-      <div class="row" style="justify-content:center"><button class="btn lav" id="c-done">Klaar</button><button class="btn ghost" id="c-stop">Stoppen</button></div></div>`;
+  function runBreath(m) {
+    let left = m.total, i = -1;
+    calmShell(m, `<div class="phase" id="c-phase">${esc(m.intro || "Maak het je even gemakkelijk")}</div>
+      <div class="${m.balloon ? "balloon" : "breath"}" id="c-ball"></div><div class="muted" id="c-left">${fmtLeft(left)}</div>`);
+    const ball = overlay.querySelector("#c-ball"), ph = overlay.querySelector("#c-phase"), lt = overlay.querySelector("#c-left");
+    ball.style.transform = `scale(${m.balloon ? 0.5 : 0.55})`;
+    const step = () => {
+      if (!calmTick) return;
+      i = (i + 1) % m.pattern.length;
+      const [txt, sec, scale] = m.pattern[i];
+      ph.textContent = txt; ball.style.transition = `transform ${sec}s ease-in-out`; ball.style.transform = `scale(${scale})`;
+      calmTimer = setTimeout(step, sec * 1000);
+    };
+    calmTick = setInterval(() => { left--; lt.textContent = fmtLeft(Math.max(0, left)); if (left <= 0) finishCalm(m.t, "Goed gedaan. Wat voel je nu?"); }, 1000);
+    calmTimer = setTimeout(step, m.intro ? 3000 : 1500);
+  }
+
+  function runCues(m) {
+    const total = m.cues.reduce((a, c) => a + c[1], 0); let left = total, i = 0;
+    calmShell(m, `<div class="phase cue" id="c-cue"></div><div class="dots calm-dots">${m.cues.map(() => "<span></span>").join("")}</div><div class="muted" id="c-left">${fmtLeft(left)}</div>`);
+    const cue = overlay.querySelector("#c-cue"), dots = overlay.querySelectorAll(".calm-dots span"), lt = overlay.querySelector("#c-left");
+    const show = () => { cue.textContent = m.cues[i][0]; dots.forEach((d, k) => d.classList.toggle("on", k === i)); };
+    let until = m.cues[0][1]; show();
+    calmTick = setInterval(() => {
+      left--; lt.textContent = fmtLeft(Math.max(0, left));
+      if (total - left >= until && i < m.cues.length - 1) { i++; until += m.cues[i][1]; show(); }
+      if (left <= 0) finishCalm(m.t, "Mooi. Even helemaal bij jezelf.");
+    }, 1000);
+  }
+
+  function runSteps(m) {
+    let i = 0;
+    const show = () => {
+      const [big, txt] = m.steps[i];
+      calmShell(m, `<div class="clock">${esc(big)}</div><div class="phase cue">${esc(txt)}</div>
+        <button class="btn lav" id="c-next">${i < m.steps.length - 1 ? "Volgende" : "Klaar"}</button>`);
+      overlay.querySelector("#c-next").addEventListener("click", () => { if (i < m.steps.length - 1) { i++; show(); } else finishCalm(m.t, "Je bent weer even hier. 🌿"); });
+    };
+    show();
+  }
+
+  function runSound(m) {
+    let left = m.total;
+    calmShell(m, `<div class="phase">Zacht geruis, als regen.<br>Ogen dicht mag.</div><div class="breath pulse"></div><div class="clock" id="c-left">${fmtLeft(left)}</div>`);
+    try {
+      const ctx = new (window.AudioContext || window.webkitAudioContext)();
+      const len = ctx.sampleRate * 2, buf = ctx.createBuffer(1, len, ctx.sampleRate), data = buf.getChannelData(0);
+      let last = 0;
+      for (let k = 0; k < len; k++) { const w = Math.random() * 2 - 1; last = (last + 0.02 * w) / 1.02; data[k] = last * 3.2; }
+      const src = ctx.createBufferSource(); src.buffer = buf; src.loop = true;
+      const filter = ctx.createBiquadFilter(); filter.type = "lowpass"; filter.frequency.value = 900;
+      const gain = ctx.createGain(); gain.gain.setValueAtTime(0, ctx.currentTime); gain.gain.linearRampToValueAtTime(0.5, ctx.currentTime + 3);
+      src.connect(filter); filter.connect(gain); gain.connect(ctx.destination); src.start();
+      noise = { ctx, gain };
+    } catch (_) { /* geen geluid mogelijk */ }
     const lt = overlay.querySelector("#c-left");
     calmTick = setInterval(() => {
-      left--; lt.textContent = `${Math.floor(left / 60)}:${pad(left % 60)}`;
+      left--; lt.textContent = fmtLeft(Math.max(0, left));
+      if (left === 3 && noise) { try { noise.gain.gain.linearRampToValueAtTime(0, noise.ctx.currentTime + 3); } catch (_) { /* */ } }
+      if (left <= 0) { stopNoise(); finishCalm(m.t, "Welkom terug. 🌿"); }
+    }, 1000);
+  }
+
+  function runWrite(m) {
+    const t = todayStr(), cur = S.notes.find((n) => n.day === t)?.good || "";
+    calmShell(m, `<div class="phase">Wat ging er vandaag goed?<br><span class="small muted">Hoe klein ook.</span></div>
+      <textarea class="input" id="c-good" placeholder="Bv. een knuffel, een warme koffie, op tijd vertrokken" style="min-height:90px;max-width:420px;width:100%"></textarea>
+      <button class="btn lav" id="c-save">Bewaar</button>`);
+    setTimeout(() => overlay.querySelector("#c-good")?.focus(), 120);
+    overlay.querySelector("#c-save").addEventListener("click", async () => {
+      const v = overlay.querySelector("#c-good").value.trim(); if (!v) return;
+      await sb.from("day_notes").upsert({ day: t, good: cur ? cur + " · " + v : v });
+      reloadNow("day_notes");
+      finishCalm(m.t, "Genoteerd. Dat mag je even voelen. 🌿");
+    });
+  }
+
+  function runTimer(m) {
+    let left = m.min * 60;
+    calmShell(m, `<p class="muted" style="max-width:320px;margin:0">${esc(m.msg)}</p><div class="clock" id="c-left">${m.min}:00</div>`,
+      `<button class="btn lav" id="c-done">Klaar</button>`);
+    const lt = overlay.querySelector("#c-left");
+    calmTick = setInterval(() => {
+      left--; lt.textContent = fmtLeft(Math.max(0, left));
       if (left <= 0) { chime(); finishCalm(m.t, "De tijd is om. Neem rustig de draad weer op."); }
     }, 1000);
     overlay.querySelector("#c-done").addEventListener("click", () => finishCalm(m.t, "Mooi. Elk moment telt."));
-    overlay.querySelector("#c-stop").addEventListener("click", stopCalm);
   }
 
   function finishCalm(activity, msg) {
@@ -1098,6 +1155,13 @@
     });
   }
 
+  function openMiniPicker() {
+    openSheet(`<h3>Kies een minimoment</h3><p class="small muted" style="margin:0 0 10px">Alles duurt 1 tot 3 minuten en kan ook met de kinderen in de buurt.</p>
+      <div class="rest-grid">${DAILY.map(tile).join("")}</div>`, (sh) => {
+      sh.addEventListener("click", (e) => { const b = e.target.closest("[data-act^='mini:']"); if (!b) return; closeSheet(); playMini(MINIS.find((x) => x.key === b.dataset.act.slice(5))); });
+    });
+  }
+
   function openWorryLater(w) {
     const opts = [[addDays(todayStr(), 1), "Morgen"], [nextSaturday(), "Zaterdag"], [addDays(todayStr(), 7), "Over een week"], ["", "Gewoon laten staan"]];
     openSheet(`<h3>Wanneer kijk je ernaar?</h3><p class="small muted" style="margin:0 0 8px">${esc(w.text)}</p>
@@ -1128,7 +1192,7 @@
     if (act.startsWith("go:")) { location.hash = act.slice(3); return; }
     if (act.startsWith("tab:")) { S.takenTab = act.slice(4); return render(); }
     if (act.startsWith("filter:")) { S.takenFilter = act.slice(7); return render(); }
-    if (act.startsWith("mini:")) { const m = MINIS.find((x) => x.key === act.slice(5)); return m.breathe ? startBreathing() : startMini(m); }
+    if (act.startsWith("mini:")) { const m = MINIS.find((x) => x.key === act.slice(5)); return m && playMini(m); }
     switch (act) {
       case "dump": return openDump();
       case "settings": return openSettings();
@@ -1137,12 +1201,7 @@
       case "plan-rest": return openPlanRest();
       case "new-event": return openEvent();
       case "mini-skip": store.set("mini-skip", todayStr()); return render();
-      case "next-suggest": S.suggestSkip++; return render();
-      case "accept-suggest": {
-        const list = suggestions(); const s = list[S.suggestSkip % list.length]; if (!s) return;
-        if (await saveMoment(null, `${s.act.ico} ${s.act.t}`, s.day, s.time, s.dur)) { render(); toast("Genoteerd. Dit moment is van jou. 🌿"); }
-        return;
-      }
+      case "mini-other": return openMiniPicker();
       case "agenda-retry": S.agendaState = "loading"; render(); return loadAgenda();
       case "toggle-done": S.showDone = !S.showDone; return render();
       case "edit-task": return openTask(S.tasks.find((x) => x.id === id));
@@ -1153,7 +1212,7 @@
         await sb.from("tasks").update({ done_at: t.done_at, done_by: t.done_by }).eq("id", id);
         if (done) {
           const left = openTasks().filter((x) => dueToday(x) && isMine(x)).length;
-          if (left === 0 && !miniDoneToday()) toast("Alles van vandaag is af. Tijd voor een minimoment? 🌿", "Ja", () => { const m = miniOfDay(); m.breathe ? startBreathing() : startMini(m); });
+          if (left === 0 && !miniDoneToday()) toast("Alles van vandaag is af. Tijd voor een minimoment? 🌿", "Ja", () => playMini(miniOfDay()));
           else toast("Afgevinkt. Weer iets minder in je hoofd.");
         }
         return;

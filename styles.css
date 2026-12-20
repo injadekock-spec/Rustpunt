@@ -192,3 +192,10 @@ hr.soft { border: 0; border-top: 1px dashed rgba(93, 90, 138, .25); margin: 14px
 .dots span.on { background: #fff; }
 .app a { color: var(--sage-dark); }
 .calm.evening .link { color: #c9c6e6 !important; }
+.balloon { width: 200px; height: 230px; border-radius: 50% 50% 48% 48%; background: radial-gradient(circle at 38% 32%, #f3b8a6, #e07a62); position: relative; transform: scale(.5); transition: transform 4s ease-in-out; }
+.balloon::after { content: ""; position: absolute; left: 50%; bottom: -60px; width: 2px; height: 60px; background: #b9a7a0; }
+.phase.cue { max-width: 360px; line-height: 1.35; }
+.calm-dots span { background: rgba(85,112,96,.25); }
+.calm-dots span.on { background: var(--sage-dark); }
+.breath.pulse { animation: pulseCalm 8s ease-in-out infinite; }
+@keyframes pulseCalm { 0%,100% { transform: scale(.6); } 50% { transform: scale(.85); } }

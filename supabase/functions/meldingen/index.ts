@@ -11,7 +11,7 @@ import ICAL from "npm:ical.js@2.1.0";
 
 const TZ = "Europe/Brussels";
 const APP_URL = "https://injadekock-spec.github.io/Rustpunt/";
-const MINIS = ["🌬️ 2 min ademen", "📖 even lezen", "🧘 rek & strek", "🌳 even naar buiten", "🍵 thee in stilte", "🧩 puzzelstukjes"];
+const MINIS = ["😮‍💨 diepe zucht", "🌬️ rustig ademen", "🟦 vierkant ademen", "🎈 ballon blazen", "👀 5-4-3-2-1", "🙆‍♀️ schouders los", "🤍 hand op je hart", "🌧️ rustgeluid", "✨ één goed ding"];
 
 const cors = {
   "Access-Control-Allow-Origin": "*",
