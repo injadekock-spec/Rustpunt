@@ -122,7 +122,7 @@ Deno.serve(async (req) => {
   for (const m of members || []) {
     for (const kind of ["ochtend", "avond"] as const) {
       const t = toMin(kind === "ochtend" ? m.notify_morning : m.notify_evening);
-      if (t === null || minutes < t || minutes >= t + 20 || done.has(`${m.user_id}:${kind}`)) continue;
+      if (t === null || minutes < t || minutes >= t + 60 || done.has(`${m.user_id}:${kind}`)) continue;
       const agendaOn = (m as any).households?.agenda_enabled;
       const first = (m.display_name || "").split(" ")[0];
       let payload;
@@ -150,7 +150,10 @@ Deno.serve(async (req) => {
       }
 
       const sent = await sendTo(m.user_id, payload);
-      await admin.from("notification_log").insert({ user_id: m.user_id, kind, day });
+      // Enkel als minstens 1 toestel de melding kreeg: zo krijgt een toestel dat net
+      // (opnieuw) is ingeschreven de melding nog binnen hetzelfde venster.
+      if (sent > 0) await admin.from("notification_log").insert({ user_id: m.user_id, kind, day });
+      console.log(`melding ${kind}: ${sent} toestel(len)`);
       results.push(`${kind}:${sent}`);
     }
   }
